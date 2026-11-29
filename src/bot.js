@@ -919,6 +919,7 @@ export function createBot(storage) {
   });
 
   bot.catch((err) => {
+    if (err?.error?.error_code === 403) return; // user blocked the bot
     console.error("[bot] Unhandled error:", err?.error?.message || err.message);
   });
 
