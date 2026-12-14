@@ -33,7 +33,7 @@ export const config = {
   ),
   branchProxyUrl: stripTrailingSlash(process.env.BRANCH_PROXY_URL || ""),
   scrapeConcurrency: Math.max(1, Number(process.env.SCRAPE_CONCURRENCY) || 4),
-
+apiProxyUrl: stripTrailingSlash(process.env.API_PROXY_URL || ""),
   // Optional in-process interval (minutes). Keep 0 on Render Free and use external cron-job.org.
   autoCheckIntervalMinutes: Number(process.env.AUTO_CHECK_INTERVAL_MINUTES) || 0,
 };
