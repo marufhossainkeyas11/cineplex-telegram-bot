@@ -56,6 +56,44 @@ async function main() {
       return res.status(500).json({ ok: false, error: "Catalog check failed" });
     }
   };
+
+
+
+app.get("/debug/test-upstream", async (_req, res) => {
+  const results = {};
+  try {
+    const r1 = await fetch(
+      "https://cineplex-proxy.keyas-ntsc.workers.dev/?url=" +
+        encodeURIComponent("https://starcineplex.com/branches/bashundhara-city"),
+      {
+        headers: {
+          Accept: "text/html,application/xhtml+xml",
+          "User-Agent":
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        },
+      }
+    );
+    results.branchProxy = { status: r1.status, ok: r1.ok, len: (await r1.text()).length };
+  } catch (err) {
+    results.branchProxy = { error: err.message };
+  }
+
+  try {
+    const r2 = await fetch(
+      "https://api.kichole.com/catalog/api/venues?orgId=0ab00001-0000-0000-0000-000000000001",
+      { headers: { Accept: "application/json" } }
+    );
+    results.venuesApi = { status: r2.status, ok: r2.ok };
+  } catch (err) {
+    results.venuesApi = { error: err.message };
+  }
+
+  res.json(results);
+});
+
+
+
+
   app.get("/cron/check", handleCronCheck);
   app.post("/cron/check", handleCronCheck);
 
