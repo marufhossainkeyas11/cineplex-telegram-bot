@@ -39,6 +39,30 @@ async function safeAnswerCallbackQuery(ctx, options) {
   }
 }
 
+function friendlyUpstreamErrorMsg(lang) {
+  return lang === "bn"
+    ? "⚠️ দুঃখিত, এই মুহূর্তে মুভির ডেটা আনতে সমস্যা হচ্ছে। একটু পরে আবার চেষ্টা করুন।"
+    : "⚠️ Sorry, we're having trouble fetching movie data right now. Please try again shortly.";
+}
+
+// Wraps any ctx handler so an upstream failure (403, timeout, etc.) never
+// crashes the whole process — it just replies with a friendly message.
+function safeHandler(fn) {
+  return async (ctx) => {
+    try {
+      await fn(ctx);
+    } catch (err) {
+      console.error("[bot] Handler failed:", err?.message || err);
+      const lang = ctx.__lang || "bn";
+      try {
+        await ctx.reply(friendlyUpstreamErrorMsg(lang));
+      } catch {
+        // If even the reply fails, just swallow it — we already logged the real error.
+      }
+    }
+  };
+}
+
 async function resolveMovieByKey(key) {
   const movies = await getActiveMovies();
   return (
@@ -299,7 +323,7 @@ export function createBot(storage) {
   const bot = new Bot(config.botToken);
 
   // /start
-  bot.command("start", async (ctx) => {
+  bot.command("start", safeHandler(async (ctx) => {
     const user = await storage.ensureUser(ctx.chat.id);
     const lang = user.lang;
     const prefNote = user.preferredVenueName
@@ -317,10 +341,10 @@ export function createBot(storage) {
       parse_mode: "HTML",
       reply_markup: buildMainReplyKeyboard(lang),
     });
-  });
+  }));
 
   // /help
-  bot.command("help", async (ctx) => {
+  bot.command("help", safeHandler(async (ctx) => {
     const user = await storage.getUser(ctx.chat.id);
     const text =
       user.lang === "bn"
@@ -328,10 +352,10 @@ export function createBot(storage) {
         : `<b>📌 Commands</b>\n/nowshowing — Currently playing movies\n/upcoming — Upcoming movies & ticket alerts\n/branches — Live branch showtimes & preferred branch\n/genres — Browse by genre\n/languages — Browse by language\n/search &lt;name&gt; — Search movies\n/myalerts — Manage your active alerts\n/lang — Switch Bangla / English\n\n🌐 Website: ${escapeHtml(config.publicSiteUrl)}`;
 
     await ctx.reply(text, { parse_mode: "HTML" });
-  });
+  }));
 
   // /nowshowing
-  const handleNowShowing = async (ctx) => {
+  const handleNowShowing = safeHandler(async (ctx) => {
     const user = await storage.ensureUser(ctx.chat.id);
     const movies = await getFilteredMovies("now");
     await renderMovieCard(ctx, storage, {
@@ -340,12 +364,12 @@ export function createBot(storage) {
       index: 0,
       lang: user.lang,
     });
-  };
+  });
   bot.command("nowshowing", handleNowShowing);
   bot.hears(["🎬 এখন চলছে", "🎬 Now Showing"], handleNowShowing);
 
   // /upcoming
-  const handleUpcoming = async (ctx) => {
+  const handleUpcoming = safeHandler(async (ctx) => {
     const user = await storage.ensureUser(ctx.chat.id);
     const movies = await getFilteredMovies("up");
     await renderMovieCard(ctx, storage, {
@@ -354,12 +378,12 @@ export function createBot(storage) {
       index: 0,
       lang: user.lang,
     });
-  };
+  });
   bot.command("upcoming", handleUpcoming);
   bot.hears(["🗓️ আসছে শীঘ্রই", "🗓️ Upcoming"], handleUpcoming);
 
   // /branches
-  const handleBranches = async (ctx) => {
+  const handleBranches = safeHandler(async (ctx) => {
     const user = await storage.ensureUser(ctx.chat.id);
     const venues = await getVenues();
     if (!venues.length) {
@@ -390,13 +414,13 @@ export function createBot(storage) {
         : `🏢 <b>${escapeHtml(config.publicBrandName)} Branches (${venues.length}):</b>\nSelect a branch to see live showtimes, seats & prices:${prefLine}`,
       { parse_mode: "HTML", reply_markup: kb }
     );
-  };
+  });
   bot.command("branches", handleBranches);
   bot.command("branch", handleBranches);
   bot.hears(["🏢 ব্রাঞ্চ ও শোটাইম", "🏢 Branches & Shows"], handleBranches);
 
   // /genres
-  const handleGenres = async (ctx) => {
+  const handleGenres = safeHandler(async (ctx) => {
     const user = await storage.ensureUser(ctx.chat.id);
     const { genres } = await getCatalogMeta();
     const kb = new InlineKeyboard();
@@ -410,12 +434,12 @@ export function createBot(storage) {
       user.lang === "bn" ? "🎭 কোন জনরার মুভি দেখতে চান?" : "🎭 Choose a genre:",
       { reply_markup: kb }
     );
-  };
+  });
   bot.command("genres", handleGenres);
   bot.hears(["🎭 জনরা", "🎭 Genres"], handleGenres);
 
   // /languages
-  const handleLanguages = async (ctx) => {
+  const handleLanguages = safeHandler(async (ctx) => {
     const user = await storage.ensureUser(ctx.chat.id);
     const { languages } = await getCatalogMeta();
     const kb = new InlineKeyboard();
@@ -429,12 +453,12 @@ export function createBot(storage) {
       user.lang === "bn" ? "🌐 কোন ভাষার মুভি দেখতে চান?" : "🌐 Choose a language:",
       { reply_markup: kb }
     );
-  };
+  });
   bot.command("languages", handleLanguages);
   bot.hears(["🌐 ভাষা", "🌐 Languages"], handleLanguages);
 
   // /lang toggle
-  const handleLangToggle = async (ctx) => {
+  const handleLangToggle = safeHandler(async (ctx) => {
     const current = await storage.ensureUser(ctx.chat.id);
     const nextLang = current.lang === "bn" ? "en" : "bn";
     await storage.setUserLang(ctx.chat.id, nextLang);
@@ -447,12 +471,12 @@ export function createBot(storage) {
       parse_mode: "HTML",
       reply_markup: buildMainReplyKeyboard(nextLang),
     });
-  };
+  });
   bot.command("lang", handleLangToggle);
   bot.hears("🌐 বাংলা / EN", handleLangToggle);
 
   // /myalerts
-  const handleMyAlerts = async (ctx) => {
+  const handleMyAlerts = safeHandler(async (ctx) => {
     const user = await storage.ensureUser(ctx.chat.id);
     const alerts = await storage.getUserAlerts(ctx.chat.id);
     const kb = new InlineKeyboard();
@@ -491,7 +515,7 @@ export function createBot(storage) {
           : "🔔 You don't have any active ticket alerts yet.\nOpen <b>🗓️ Upcoming</b> or <b>🎬 Now Showing</b> to set branch alerts.";
 
     await ctx.reply(text, { parse_mode: "HTML", reply_markup: kb });
-  };
+  });
   bot.command("myalerts", handleMyAlerts);
   bot.hears(["🔔 আমার অ্যালার্ট", "🔔 My Alerts"], handleMyAlerts);
 
@@ -534,12 +558,12 @@ export function createBot(storage) {
     );
   };
 
-  bot.command("search", async (ctx) => {
+  bot.command("search", safeHandler(async (ctx) => {
     await runSearch(ctx, ctx.match?.trim());
-  });
+  }));
 
   // Callback: Browse a branch's live shows & set preferred branch
-  bot.callbackQuery(/^br:(.+)$/, async (ctx) => {
+  bot.callbackQuery(/^br:(.+)$/, safeHandler(async (ctx) => {
     await safeAnswerCallbackQuery(ctx);
     const vKey = ctx.match[1];
     const user = await storage.ensureUser(ctx.chat.id);
@@ -620,10 +644,10 @@ export function createBot(storage) {
     );
 
     await ctx.reply(lines.join("\n"), { parse_mode: "HTML", reply_markup: kb });
-  });
+  }));
 
   // Callback: Set preferred branch
-  bot.callbackQuery(/^pb:(.+)$/, async (ctx) => {
+  bot.callbackQuery(/^pb:(.+)$/, safeHandler(async (ctx) => {
     const vKey = ctx.match[1];
     const user = await storage.ensureUser(ctx.chat.id);
     const venue = await resolveVenueByKey(vKey);
@@ -638,10 +662,10 @@ export function createBot(storage) {
           : `⭐ "${name}" saved as your favorite branch!`,
       show_alert: true,
     });
-  });
+  }));
 
   // Callback: Filter selection
-  bot.callbackQuery(/^filter:(.+)$/, async (ctx) => {
+  bot.callbackQuery(/^filter:(.+)$/, safeHandler(async (ctx) => {
     await safeAnswerCallbackQuery(ctx);
     const listKey = ctx.match[1];
     const user = await storage.ensureUser(ctx.chat.id);
@@ -652,10 +676,10 @@ export function createBot(storage) {
       index: 0,
       lang: user.lang,
     });
-  });
+  }));
 
   // Callback: Pagination
-  bot.callbackQuery(/^page:([^:]+):(-?\d+)$/, async (ctx) => {
+  bot.callbackQuery(/^page:([^:]+):(-?\d+)$/, safeHandler(async (ctx) => {
     await safeAnswerCallbackQuery(ctx);
     const listKey = ctx.match[1];
     const nextIndex = Number(ctx.match[2]);
@@ -673,10 +697,10 @@ export function createBot(storage) {
       index: nextIndex,
       lang: user.lang,
     });
-  });
+  }));
 
   // Callback: Movie details (supports both new `mv:<id12>` and legacy `movie:<slug>`)
-  bot.callbackQuery(/^(?:mv|movie):(.+)$/, async (ctx) => {
+  bot.callbackQuery(/^(?:mv|movie):(.+)$/, safeHandler(async (ctx) => {
     await safeAnswerCallbackQuery(ctx);
     const key = ctx.match[1];
     const user = await storage.ensureUser(ctx.chat.id);
@@ -734,10 +758,10 @@ export function createBot(storage) {
 
     const image = detail.posterUrl || detail.backdropUrl || detail.bannerUrl;
     await sendPhotoOrText(ctx, image, text, kb);
-  });
+  }));
 
   // Callback: Movie showtimes menu (auto-opens favorite branch, or shows branch picker)
-  bot.callbackQuery(/^stm:(.+)$/, async (ctx) => {
+  bot.callbackQuery(/^stm:(.+)$/, safeHandler(async (ctx) => {
     await safeAnswerCallbackQuery(ctx);
     const mKey = ctx.match[1];
     const user = await storage.ensureUser(ctx.chat.id);
@@ -784,10 +808,10 @@ export function createBot(storage) {
         : `🕒 <b>${title}</b> — Pick a branch for live showtimes:\n<i>(🟢 = Tickets selling now)</i>`;
 
     await ctx.reply(msg, { parse_mode: "HTML", reply_markup: kb });
-  });
+  }));
 
   // Callback: Showtimes for specific movie + branch
-  bot.callbackQuery(/^st:([^:]+):(.+)$/, async (ctx) => {
+  bot.callbackQuery(/^st:([^:]+):(.+)$/, safeHandler(async (ctx) => {
     await safeAnswerCallbackQuery(ctx);
     const [, mKey, vKey] = ctx.match;
     const user = await storage.ensureUser(ctx.chat.id);
@@ -797,20 +821,20 @@ export function createBot(storage) {
     ]);
     if (!movie || !venue) return;
     await renderMovieShowtimes(ctx, storage, movie, venue, user);
-  });
+  }));
 
   // Callback: Open alert setup menu (choose branch or all branches)
-  bot.callbackQuery(/^am:(.+)$/, async (ctx) => {
+  bot.callbackQuery(/^am:(.+)$/, safeHandler(async (ctx) => {
     await safeAnswerCallbackQuery(ctx);
     const mKey = ctx.match[1];
     const user = await storage.ensureUser(ctx.chat.id);
     const movie = await resolveMovieByKey(mKey);
     if (!movie) return;
     await renderAlertSetupMenu(ctx, storage, movie, user);
-  });
+  }));
 
   // Callback: Save branch-targeted alert `al:<movieKey>:<venueKey|all>:<0|1>`
-  bot.callbackQuery(/^al:([^:]+):([^:]+):([01])$/, async (ctx) => {
+  bot.callbackQuery(/^al:([^:]+):([^:]+):([01])$/, safeHandler(async (ctx) => {
     const [, mKey, vKey, modeFlag] = ctx.match;
     const user = await storage.ensureUser(ctx.chat.id);
     const movie = await resolveMovieByKey(mKey);
@@ -848,10 +872,10 @@ export function createBot(storage) {
           : `🔔 Alert set for "${title}" (${scopeLabel})!`,
       show_alert: true,
     });
-  });
+  }));
 
   // Callback: Remove alert
-  bot.callbackQuery(/^unalert:(.+)$/, async (ctx) => {
+  bot.callbackQuery(/^unalert:(.+)$/, safeHandler(async (ctx) => {
     const key = ctx.match[1];
     const user = await storage.ensureUser(ctx.chat.id);
     const matched = await resolveMovieByKey(key);
@@ -867,10 +891,10 @@ export function createBot(storage) {
       // ignore
     }
     await handleMyAlerts(ctx);
-  });
+  }));
 
   // Callback: Toggle global new-movie alert
-  bot.callbackQuery("toggle_global_new", async (ctx) => {
+  bot.callbackQuery("toggle_global_new", safeHandler(async (ctx) => {
     const user = await storage.ensureUser(ctx.chat.id);
     const enabled = await storage.toggleNewMovieAlerts(ctx.chat.id);
     await safeAnswerCallbackQuery(ctx, {
@@ -888,47 +912,60 @@ export function createBot(storage) {
       // ignore
     }
     await handleMyAlerts(ctx);
-  });
+  }));
 
   bot.callbackQuery("noop", async (ctx) => safeAnswerCallbackQuery(ctx));
 
   // Inline query search (@starcineplexbdbot <query>)
   bot.on("inline_query", async (ctx) => {
-    const q = ctx.inlineQuery.query.trim();
-    const movies = await getActiveMovies().catch(() => []);
-    const matched = q ? searchMovies(movies, q) : movies.slice(0, 10);
-    const meta = await getCatalogMeta();
+    try {
+      const q = ctx.inlineQuery.query.trim();
+      const movies = await getActiveMovies().catch(() => []);
+      const matched = q ? searchMovies(movies, q) : movies.slice(0, 10);
+      const meta = await getCatalogMeta().catch(() => ({
+        genresMap: new Map(),
+        languagesMap: new Map(),
+        languageDisplay: null,
+      }));
 
-    const results = matched.slice(0, 10).map((m) => ({
-      type: "article",
-      id: m.slug,
-      title: getLocalizedText(m.title, "en"),
-      description: `${m.isNowShowing ? "Now Showing" : "Upcoming"} • ${m.localReleaseDate || ""}`,
-      thumbnail_url: m.posterUrl || undefined,
-      input_message_content: {
-        message_text: formatMovieSummaryCard(
-          m,
-          meta,
-          "bn",
-          config.publicBrandName
+      const results = matched.slice(0, 10).map((m) => ({
+        type: "article",
+        id: m.slug,
+        title: getLocalizedText(m.title, "en"),
+        description: `${m.isNowShowing ? "Now Showing" : "Upcoming"} • ${m.localReleaseDate || ""}`,
+        thumbnail_url: m.posterUrl || undefined,
+        input_message_content: {
+          message_text: formatMovieSummaryCard(
+            m,
+            meta,
+            "bn",
+            config.publicBrandName
+          ),
+          parse_mode: "HTML",
+        },
+        reply_markup: new InlineKeyboard().url(
+          `🎟️ ${config.publicBrandName}`,
+          config.publicSiteUrl
         ),
-        parse_mode: "HTML",
-      },
-      reply_markup: new InlineKeyboard().url(
-        `🎟️ ${config.publicBrandName}`,
-        config.publicSiteUrl
-      ),
-    }));
+      }));
 
-    await ctx.answerInlineQuery(results, { cache_time: 120 });
+      await ctx.answerInlineQuery(results, { cache_time: 120 });
+    } catch (err) {
+      console.error("[bot] Inline query failed:", err?.message || err);
+      try {
+        await ctx.answerInlineQuery([], { cache_time: 30 });
+      } catch {
+        // swallow
+      }
+    }
   });
 
   // Free-text message -> smart movie search
-  bot.on("message:text", async (ctx) => {
+  bot.on("message:text", safeHandler(async (ctx) => {
     const text = ctx.message.text.trim();
     if (!text || text.startsWith("/")) return;
     await runSearch(ctx, text);
-  });
+  }));
 
   bot.catch((err) => {
     if (err?.error?.error_code === 403) return; // user blocked the bot
