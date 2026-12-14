@@ -5,6 +5,7 @@ const stripTrailingSlash = (url = "") => url.replace(/\/+$/, "");
 export const config = {
   botToken: process.env.BOT_TOKEN || "",
   port: Number(process.env.PORT) || 3000,
+  ownerId: process.env.OWNER_CHAT_ID || "",
 
   // Render automatically injects RENDER_EXTERNAL_URL on Web Services
   publicWebhookUrl: stripTrailingSlash(
