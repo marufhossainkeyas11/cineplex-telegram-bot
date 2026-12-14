@@ -322,6 +322,55 @@ export function createBot(storage) {
 
   const bot = new Bot(config.botToken);
 
+  // /admin — owner-only monitoring panel
+  bot.command("admin", safeHandler(async (ctx) => {
+    if (!config.ownerId || String(ctx.chat.id) !== String(config.ownerId)) {
+      return; // silently ignore for non-owners
+    }
+
+    const overview = await storage.getAdminOverview();
+
+    const topMoviesText = overview.topMovies.length
+      ? overview.topMovies
+          .map((m, i) => `${i + 1}. ${escapeHtml(m.title)} — ${m.count} alert(s)`)
+          .join("\n")
+      : "No alerts yet.";
+
+    const summary = [
+      "📊 <b>Admin Overview</b>",
+      "",
+      `👥 Total users: <b>${overview.totalUsers}</b>`,
+      `🔔 Total active alerts: <b>${overview.totalAlerts}</b>`,
+      `🆕 New-movie subscribers: <b>${overview.newMovieSubscribers}</b>`,
+      "",
+      "🎬 <b>Top movies by alert demand:</b>",
+      topMoviesText,
+    ].join("\n");
+
+    await ctx.reply(summary, { parse_mode: "HTML" });
+
+    // Send user list as a separate message (can get long)
+    const userLines = overview.userList
+      .slice(0, 50)
+      .map((u) => {
+        const prefVenue = u.preferredVenueName ? ` • ⭐${escapeHtml(u.preferredVenueName)}` : "";
+        const newSub = u.notifyNewMovies ? " 🆕" : "";
+        return `• <code>${u.chatId}</code> [${u.lang}] — ${u.alertCount} alert(s)${prefVenue}${newSub}`;
+      })
+      .join("\n");
+
+    if (userLines) {
+      const extra =
+        overview.userList.length > 50
+          ? `\n\n…and ${overview.userList.length - 50} more.`
+          : "";
+      await ctx.reply(
+        `👤 <b>User list</b> (showing up to 50):\n\n${userLines}${extra}`,
+        { parse_mode: "HTML" }
+      );
+    }
+  }));
+
   // /start
   bot.command("start", safeHandler(async (ctx) => {
     const user = await storage.ensureUser(ctx.chat.id);
