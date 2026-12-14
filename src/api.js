@@ -53,8 +53,14 @@ async function fetchWithTimeout(url, { accept = "application/json" } = {}) {
   }
 }
 
+// Routes JSON API calls through the Cloudflare Worker proxy when configured,
+// since api.kichole.com blocks Render's outbound IP range directly (403)
+// but allows requests relayed through the Worker's edge IP.
 async function fetchJson(url) {
-  const res = await fetchWithTimeout(url, { accept: "application/json" });
+  const finalUrl = config.apiProxyUrl
+    ? `${config.apiProxyUrl}?url=${encodeURIComponent(url)}`
+    : url;
+  const res = await fetchWithTimeout(finalUrl, { accept: "application/json" });
   return res.json();
 }
 
