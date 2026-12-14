@@ -564,6 +564,89 @@ class PostgresStore {
     }
   }
 
+  async getAdminOverview() {
+    const users = Object.values(this.data.users);
+    const alerts = Object.values(this.data.alerts);
+
+    const alertsByMovie = new Map();
+    for (const a of alerts) {
+      const key = a.movieTitle || a.slug;
+      alertsByMovie.set(key, (alertsByMovie.get(key) || 0) + 1);
+    }
+
+    const topMovies = [...alertsByMovie.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 10)
+      .map(([title, count]) => ({ title, count }));
+
+    const userList = users
+      .map((u) => ({
+        chatId: u.chatId,
+        lang: u.lang,
+        notifyNewMovies: u.notifyNewMovies,
+        preferredVenueName: u.preferredVenueName || "",
+        alertCount: alerts.filter((a) => a.chatId === u.chatId).length,
+        createdAt: u.createdAt || "",
+      }))
+      .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+
+    return {
+      totalUsers: users.length,
+      totalAlerts: alerts.length,
+      newMovieSubscribers: users.filter((u) => u.notifyNewMovies).length,
+      topMovies,
+      userList,
+    };
+  }
+
+    async getAdminOverview() {
+    const [totals, topMovies, userRows] = await Promise.all([
+      this.pool.query(`
+        SELECT
+          (SELECT COUNT(*)::int FROM bot_users) AS total_users,
+          (SELECT COUNT(*)::int FROM movie_alerts) AS total_alerts,
+          (SELECT COUNT(*)::int FROM bot_users WHERE notify_new_movies = TRUE) AS new_movie_subscribers
+      `),
+      this.pool.query(`
+        SELECT
+          COALESCE(NULLIF(movie_title, ''), slug) AS title,
+          COUNT(*)::int AS count
+        FROM movie_alerts
+        GROUP BY COALESCE(NULLIF(movie_title, ''), slug)
+        ORDER BY count DESC
+        LIMIT 10
+      `),
+      this.pool.query(`
+        SELECT
+          u.chat_id,
+          u.lang,
+          u.notify_new_movies,
+          u.preferred_venue_name,
+          u.created_at,
+          COUNT(a.slug)::int AS alert_count
+        FROM bot_users u
+        LEFT JOIN movie_alerts a ON a.chat_id = u.chat_id
+        GROUP BY u.chat_id, u.lang, u.notify_new_movies, u.preferred_venue_name, u.created_at
+        ORDER BY u.created_at DESC
+      `),
+    ]);
+
+    return {
+      totalUsers: totals.rows[0].total_users,
+      totalAlerts: totals.rows[0].total_alerts,
+      newMovieSubscribers: totals.rows[0].new_movie_subscribers,
+      topMovies: topMovies.rows.map((r) => ({ title: r.title, count: r.count })),
+      userList: userRows.rows.map((r) => ({
+        chatId: r.chat_id,
+        lang: r.lang,
+        notifyNewMovies: r.notify_new_movies,
+        preferredVenueName: r.preferred_venue_name || "",
+        alertCount: r.alert_count,
+        createdAt: r.created_at,
+      })),
+    };
+  }
+  
   async getStats() {
     const [u, a, s] = await Promise.all([
       this.pool.query(`SELECT COUNT(*)::int AS c FROM bot_users`),
