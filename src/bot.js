@@ -27,7 +27,7 @@ import {
 const movieKey = (movie) => String(movie?.id || movie?.slug || "").slice(0, 12);
 const venueKey = (venue) => String(venue?.id || "").slice(-8);
 
-// Safe wrapper: a stale/expired callback query must never crash the process.
+// A stale/expired callback query must never crash the process.
 async function safeAnswerCallbackQuery(ctx, options) {
   try {
     await ctx.answerCallbackQuery(options);
@@ -45,8 +45,7 @@ function friendlyUpstreamErrorMsg(lang) {
     : "⚠️ Sorry, we're having trouble fetching movie data right now. Please try again shortly.";
 }
 
-// Wraps any ctx handler so an upstream failure (403, timeout, etc.) never
-// crashes the whole process — it just replies with a friendly message.
+// Wraps any handler so an upstream failure never crashes the whole process.
 function safeHandler(fn) {
   return async (ctx) => {
     try {
@@ -57,7 +56,7 @@ function safeHandler(fn) {
       try {
         await ctx.reply(friendlyUpstreamErrorMsg(lang));
       } catch {
-        // If even the reply fails, just swallow it — we already logged the real error.
+        // already logged the real error
       }
     }
   };
@@ -191,7 +190,6 @@ async function renderAlertSetupMenu(ctx, storage, movie, user) {
 
   const kb = new InlineKeyboard();
 
-  // Quick 1-tap: All Branches
   kb.text(
     user.lang === "bn"
       ? "🌍 সব ব্রাঞ্চ (টিকিট ছাড়লেই)"
@@ -199,7 +197,6 @@ async function renderAlertSetupMenu(ctx, storage, movie, user) {
     `al:${mKey}:all:0`
   ).row();
 
-  // Quick 1-tap: Continuous new showtimes mode (All Branches)
   kb.text(
     user.lang === "bn"
       ? "🔁 সব ব্রাঞ্চ (নতুন শো এলেও জানাও)"
@@ -207,7 +204,6 @@ async function renderAlertSetupMenu(ctx, storage, movie, user) {
     `al:${mKey}:all:1`
   ).row();
 
-  // Quick 1-tap: User's Preferred Branch if set
   if (user.preferredVenueId) {
     const prefVenue = venues.find((v) => v.id === user.preferredVenueId);
     if (prefVenue) {
@@ -221,7 +217,6 @@ async function renderAlertSetupMenu(ctx, storage, movie, user) {
     }
   }
 
-  // Pick any specific branch from the 9 venues
   venues.forEach((v, idx) => {
     kb.text(`🏢 ${getVenueName(v, user.lang)}`, `al:${mKey}:${venueKey(v)}:0`);
     if (idx % 2 === 1) kb.row();
@@ -287,7 +282,6 @@ async function renderMovieShowtimes(ctx, storage, movie, venue, user) {
     config.publicSiteUrl
   );
 
-  // Switch to other branches
   const others = venues.filter((v) => v.id !== venue.id);
   if (others.length > 0) {
     kb.row();
@@ -315,6 +309,13 @@ async function getFilteredMovies(listKey) {
   return all;
 }
 
+// Pending broadcasts waiting for owner confirmation (in-memory, owner-only)
+const pendingBroadcasts = new Map(); // id -> message text
+
+function isOwner(ctx) {
+  return Boolean(config.ownerId) && String(ctx.chat?.id) === String(config.ownerId);
+}
+
 export function createBot(storage) {
   if (!config.botToken) {
     throw new Error("BOT_TOKEN is missing in environment variables.");
@@ -322,54 +323,20 @@ export function createBot(storage) {
 
   const bot = new Bot(config.botToken);
 
-  // /admin — owner-only monitoring panel
-  bot.command("admin", safeHandler(async (ctx) => {
-    if (!config.ownerId || String(ctx.chat.id) !== String(config.ownerId)) {
-      return; // silently ignore for non-owners
+  // Keep user profile (name/username) fresh on every update
+  bot.use(async (ctx, next) => {
+    if (ctx.chat && ctx.from) {
+      try {
+        await storage.ensureUser(ctx.chat.id, {
+          firstName: ctx.from.first_name || "",
+          username: ctx.from.username || "",
+        });
+      } catch {
+        // never block the bot because of profile sync
+      }
     }
-
-    const overview = await storage.getAdminOverview();
-
-    const topMoviesText = overview.topMovies.length
-      ? overview.topMovies
-          .map((m, i) => `${i + 1}. ${escapeHtml(m.title)} — ${m.count} alert(s)`)
-          .join("\n")
-      : "No alerts yet.";
-
-    const summary = [
-      "📊 <b>Admin Overview</b>",
-      "",
-      `👥 Total users: <b>${overview.totalUsers}</b>`,
-      `🔔 Total active alerts: <b>${overview.totalAlerts}</b>`,
-      `🆕 New-movie subscribers: <b>${overview.newMovieSubscribers}</b>`,
-      "",
-      "🎬 <b>Top movies by alert demand:</b>",
-      topMoviesText,
-    ].join("\n");
-
-    await ctx.reply(summary, { parse_mode: "HTML" });
-
-    // Send user list as a separate message (can get long)
-    const userLines = overview.userList
-      .slice(0, 50)
-      .map((u) => {
-        const prefVenue = u.preferredVenueName ? ` • ⭐${escapeHtml(u.preferredVenueName)}` : "";
-        const newSub = u.notifyNewMovies ? " 🆕" : "";
-        return `• <code>${u.chatId}</code> [${u.lang}] — ${u.alertCount} alert(s)${prefVenue}${newSub}`;
-      })
-      .join("\n");
-
-    if (userLines) {
-      const extra =
-        overview.userList.length > 50
-          ? `\n\n…and ${overview.userList.length - 50} more.`
-          : "";
-      await ctx.reply(
-        `👤 <b>User list</b> (showing up to 50):\n\n${userLines}${extra}`,
-        { parse_mode: "HTML" }
-      );
-    }
-  }));
+    await next();
+  });
 
   // /start
   bot.command("start", safeHandler(async (ctx) => {
@@ -553,7 +520,6 @@ export function createBot(storage) {
       "toggle_global_new"
     );
 
-
     const text =
       alerts.length > 0
         ? user.lang === "bn"
@@ -609,6 +575,119 @@ export function createBot(storage) {
 
   bot.command("search", safeHandler(async (ctx) => {
     await runSearch(ctx, ctx.match?.trim());
+  }));
+
+  // /admin — owner-only monitoring panel
+  bot.command("admin", safeHandler(async (ctx) => {
+    if (!isOwner(ctx)) return; // silently ignore non-owners
+
+    const overview = await storage.getAdminOverview();
+
+    const topMoviesText = overview.topMovies.length
+      ? overview.topMovies
+          .map((m, i) => `${i + 1}. ${escapeHtml(m.title)} — ${m.count} alert(s)`)
+          .join("\n")
+      : "No alerts yet.";
+
+    const summary = [
+      "📊 <b>Admin Overview</b>",
+      "",
+      `👥 Total users: <b>${overview.totalUsers}</b>`,
+      `🔔 Total active alerts: <b>${overview.totalAlerts}</b>`,
+      `🆕 New-movie subscribers: <b>${overview.newMovieSubscribers}</b>`,
+      "",
+      "🎬 <b>Top movies by alert demand:</b>",
+      topMoviesText,
+    ].join("\n");
+
+    await ctx.reply(summary, { parse_mode: "HTML" });
+
+    const userLines = overview.userList
+      .slice(0, 50)
+      .map((u) => {
+        const name = escapeHtml(u.firstName || "Unknown");
+        const handle = u.username ? ` @${escapeHtml(u.username)}` : "";
+        const prefVenue = u.preferredVenueName ? ` • ⭐${escapeHtml(u.preferredVenueName)}` : "";
+        const newSub = u.notifyNewMovies ? " 🆕" : "";
+        return `• <b>${name}</b>${handle} <code>${u.chatId}</code> [${u.lang}] — ${u.alertCount} alert(s)${prefVenue}${newSub}`;
+      })
+      .join("\n");
+
+    if (userLines) {
+      const extra =
+        overview.userList.length > 50
+          ? `\n\n…and ${overview.userList.length - 50} more.`
+          : "";
+      await ctx.reply(
+        `👤 <b>User list</b> (showing up to 50):\n\n${userLines}${extra}`,
+        { parse_mode: "HTML" }
+      );
+    }
+  }));
+
+  // /broadcast <message> — owner only, requires explicit confirm
+  bot.command("broadcast", safeHandler(async (ctx) => {
+    if (!isOwner(ctx)) return;
+
+    const message = (ctx.match || "").trim();
+    if (!message) {
+      await ctx.reply("ব্যবহার: /broadcast <মেসেজ>");
+      return;
+    }
+
+    const recipients = await storage.getAllUserChatIds();
+    const id = Math.random().toString(36).slice(2, 10);
+    pendingBroadcasts.set(id, message);
+
+    const kb = new InlineKeyboard()
+      .text("✅ পাঠান", `bc_ok:${id}`)
+      .text("❌ বাতিল", `bc_no:${id}`);
+
+    await ctx.reply(
+      `📣 <b>Broadcast preview</b>\n\n${message}\n\n` +
+        `👥 প্রাপক: <b>${recipients.length}</b> জন\n\nনিশ্চিত করে পাঠাতে চাও?`,
+      { parse_mode: "HTML", reply_markup: kb }
+    );
+  }));
+
+  bot.callbackQuery(/^bc_ok:(.+)$/, safeHandler(async (ctx) => {
+    if (!isOwner(ctx)) {
+      return safeAnswerCallbackQuery(ctx);
+    }
+    const id = ctx.match[1];
+    const message = pendingBroadcasts.get(id);
+    pendingBroadcasts.delete(id);
+    await safeAnswerCallbackQuery(ctx);
+
+    if (!message) {
+      await ctx.reply("এই broadcast আর পাওয়া যাচ্ছে না (আগেই পাঠানো হয়েছে বা মেয়াদ শেষ)।");
+      return;
+    }
+
+    const recipients = await storage.getAllUserChatIds();
+    let sent = 0;
+    let failed = 0;
+    for (const chatId of recipients) {
+      try {
+        await bot.api.sendMessage(chatId, message, { parse_mode: "HTML" });
+        sent += 1;
+      } catch {
+        failed += 1;
+      }
+      await new Promise((r) => setTimeout(r, 50)); // stay under Telegram rate limit
+    }
+
+    await ctx.reply(`✅ Broadcast শেষ। পাঠানো হয়েছে: ${sent}, ব্যর্থ: ${failed}`);
+  }));
+
+  bot.callbackQuery(/^bc_no:(.+)$/, safeHandler(async (ctx) => {
+    if (!isOwner(ctx)) {
+      return safeAnswerCallbackQuery(ctx);
+    }
+    const id = ctx.match[1];
+    pendingBroadcasts.delete(id);
+    await safeAnswerCallbackQuery(ctx, { text: "বাতিল করা হয়েছে।" });
+    await ctx.reply("❌ Broadcast বাতিল করা হয়েছে।");
   }));
 
   // Callback: Browse a branch's live shows & set preferred branch
@@ -748,7 +827,7 @@ export function createBot(storage) {
     });
   }));
 
-  // Callback: Movie details (supports both new `mv:<id12>` and legacy `movie:<slug>`)
+  // Callback: Movie details (supports both `mv:<id12>` and legacy `movie:<slug>`)
   bot.callbackQuery(/^(?:mv|movie):(.+)$/, safeHandler(async (ctx) => {
     await safeAnswerCallbackQuery(ctx);
     const key = ctx.match[1];
@@ -809,7 +888,7 @@ export function createBot(storage) {
     await sendPhotoOrText(ctx, image, text, kb);
   }));
 
-  // Callback: Movie showtimes menu (auto-opens favorite branch, or shows branch picker)
+  // Callback: Movie showtimes menu
   bot.callbackQuery(/^stm:(.+)$/, safeHandler(async (ctx) => {
     await safeAnswerCallbackQuery(ctx);
     const mKey = ctx.match[1];
@@ -835,7 +914,6 @@ export function createBot(storage) {
       }
     }
 
-    // Show branch picker + live availability hint across all branches
     const branchData = await getAllBranchesShows().catch(() => ({ shows: [] }));
     const sellingVenues = new Set(
       (branchData.shows || [])
@@ -872,7 +950,7 @@ export function createBot(storage) {
     await renderMovieShowtimes(ctx, storage, movie, venue, user);
   }));
 
-  // Callback: Open alert setup menu (choose branch or all branches)
+  // Callback: Open alert setup menu
   bot.callbackQuery(/^am:(.+)$/, safeHandler(async (ctx) => {
     await safeAnswerCallbackQuery(ctx);
     const mKey = ctx.match[1];
