@@ -602,50 +602,71 @@ export function createBot(storage) {
 
     await ctx.reply(summary, { parse_mode: "HTML" });
 
-    const userLines = overview.userList
-      .slice(0, 50)
-      .map((u) => {
-        const name = escapeHtml(u.firstName || "Unknown");
-        const handle = u.username ? ` @${escapeHtml(u.username)}` : "";
-        const prefVenue = u.preferredVenueName ? ` • ⭐${escapeHtml(u.preferredVenueName)}` : "";
-        const newSub = u.notifyNewMovies ? " 🆕" : "";
-        return `• <b>${name}</b>${handle} <code>${u.chatId}</code> [${u.lang}] — ${u.alertCount} alert(s)${prefVenue}${newSub}`;
-      })
-      .join("\n");
+    const withAlerts = overview.userList.filter((u) => u.alertCount > 0);
+    const withoutAlerts = overview.userList.filter((u) => u.alertCount === 0);
 
-    if (userLines) {
-      const extra =
-        overview.userList.length > 50
-          ? `\n\n…and ${overview.userList.length - 50} more.`
-          : "";
+    const fmt = (u) => {
+      const name = escapeHtml(u.firstName || "Unknown");
+      const handle = u.username ? ` @${escapeHtml(u.username)}` : "";
+      const prefVenue = u.preferredVenueName ? ` • ⭐${escapeHtml(u.preferredVenueName)}` : "";
+      const newSub = u.notifyNewMovies ? " 🆕" : "";
+      return `• <b>${name}</b>${handle} <code>${u.chatId}</code> [${u.lang}] — ${u.alertCount} alert(s)${prefVenue}${newSub}`;
+    };
+
+    if (withAlerts.length) {
       await ctx.reply(
-        `👤 <b>User list</b> (showing up to 50):\n\n${userLines}${extra}`,
+        `🔔 <b>অ্যালার্ট আছে (${withAlerts.length} জন):</b>\n\n${withAlerts.slice(0, 50).map(fmt).join("\n")}`,
+        { parse_mode: "HTML" }
+      );
+    }
+
+    if (withoutAlerts.length) {
+      await ctx.reply(
+        `😴 <b>অ্যালার্ট নেই (${withoutAlerts.length} জন):</b>\n\n${withoutAlerts.slice(0, 50).map(fmt).join("\n")}`,
         { parse_mode: "HTML" }
       );
     }
   }));
 
-  // /broadcast <message> — owner only, requires explicit confirm
+  // /broadcast — owner only.
+  // Format:  /broadcast <বাংলা মেসেজ>
+  //          ---EN---
+  //          <English message>
+  // If no ---EN--- separator is given, the same message goes to everyone.
   bot.command("broadcast", safeHandler(async (ctx) => {
     if (!isOwner(ctx)) return;
 
-    const message = (ctx.match || "").trim();
-    if (!message) {
-      await ctx.reply("ব্যবহার: /broadcast <মেসেজ>");
+    const raw = (ctx.match || "").trim();
+    if (!raw) {
+      await ctx.reply(
+        "ব্যবহার:\n/broadcast <বাংলা মেসেজ>\n---EN---\n<English message>"
+      );
       return;
     }
 
-    const recipients = await storage.getAllUserChatIds();
+    const [bnPart, enPart] = raw.split(/\n?---EN---\n?/);
+    const bnText = (bnPart || "").trim();
+    const enText = (enPart || "").trim() || bnText;
+
+    const users = await storage.getAllUsersWithLang();
+    const bnCount = users.filter((u) => u.lang !== "en").length;
+    const enCount = users.length - bnCount;
+
     const id = Math.random().toString(36).slice(2, 10);
-    pendingBroadcasts.set(id, message);
+    pendingBroadcasts.set(id, { bnText, enText, total: users.length });
 
     const kb = new InlineKeyboard()
       .text("✅ পাঠান", `bc_ok:${id}`)
       .text("❌ বাতিল", `bc_no:${id}`);
 
     await ctx.reply(
-      `📣 <b>Broadcast preview</b>\n\n${message}\n\n` +
-        `👥 প্রাপক: <b>${recipients.length}</b> জন\n\nনিশ্চিত করে পাঠাতে চাও?`,
+      `📣 <b>Broadcast preview</b>\n\n` +
+        `<b>🇧🇩 বাংলা প্রিভিউ:</b>\n${bnText}\n\n` +
+        `<b>🇬🇧 English preview:</b>\n${enText}\n\n` +
+        `👥 মোট প্রাপক: <b>${users.length}</b> জন\n` +
+        `   • বাংলা: <b>${bnCount}</b> জন\n` +
+        `   • English: <b>${enCount}</b> জন\n\n` +
+        `নিশ্চিত করে পাঠাতে চাও?`,
       { parse_mode: "HTML", reply_markup: kb }
     );
   }));
@@ -655,26 +676,27 @@ export function createBot(storage) {
       return safeAnswerCallbackQuery(ctx);
     }
     const id = ctx.match[1];
-    const message = pendingBroadcasts.get(id);
+    const pending = pendingBroadcasts.get(id);
     pendingBroadcasts.delete(id);
     await safeAnswerCallbackQuery(ctx);
 
-    if (!message) {
+    if (!pending) {
       await ctx.reply("এই broadcast আর পাওয়া যাচ্ছে না (আগেই পাঠানো হয়েছে বা মেয়াদ শেষ)।");
       return;
     }
 
-    const recipients = await storage.getAllUserChatIds();
+    const users = await storage.getAllUsersWithLang();
     let sent = 0;
     let failed = 0;
-    for (const chatId of recipients) {
+    for (const u of users) {
+      const text = u.lang === "en" ? pending.enText : pending.bnText;
       try {
-        await bot.api.sendMessage(chatId, message, { parse_mode: "HTML" });
+        await bot.api.sendMessage(u.chatId, text, { parse_mode: "HTML" });
         sent += 1;
       } catch {
         failed += 1;
       }
-      await new Promise((r) => setTimeout(r, 50)); // stay under Telegram rate limit
+      await new Promise((r) => setTimeout(r, 50)); // Telegram rate limit এড়াতে
     }
 
     await ctx.reply(`✅ Broadcast শেষ। পাঠানো হয়েছে: ${sent}, ব্যর্থ: ${failed}`);
