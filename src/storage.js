@@ -51,12 +51,8 @@ class JsonFileStore {
       };
     }
     const u = this.data.users[key];
-    if (profile.firstName !== undefined && profile.firstName) {
-      u.firstName = profile.firstName;
-    }
-    if (profile.username !== undefined && profile.username) {
-      u.username = profile.username;
-    }
+    if (profile.firstName) u.firstName = profile.firstName;
+    if (profile.username) u.username = profile.username;
     await this.#persist();
     return u;
   }
@@ -107,6 +103,13 @@ class JsonFileStore {
 
   async getAllUserChatIds() {
     return Object.values(this.data.users).map((u) => u.chatId);
+  }
+
+  async getAllUsersWithLang() {
+    return Object.values(this.data.users).map((u) => ({
+      chatId: u.chatId,
+      lang: u.lang === "en" ? "en" : "bn",
+    }));
   }
 
   async getAlert(chatId, slug) {
@@ -447,6 +450,16 @@ class PostgresStore {
   async getAllUserChatIds() {
     const { rows } = await this.pool.query(`SELECT chat_id FROM bot_users`);
     return rows.map((r) => r.chat_id);
+  }
+
+  async getAllUsersWithLang() {
+    const { rows } = await this.pool.query(
+      `SELECT chat_id, lang FROM bot_users`
+    );
+    return rows.map((r) => ({
+      chatId: r.chat_id,
+      lang: r.lang === "en" ? "en" : "bn",
+    }));
   }
 
   async getAlert(chatId, slug) {
