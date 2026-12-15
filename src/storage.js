@@ -14,6 +14,23 @@ class JsonFileStore {
       snapshots: {}, // slug -> catalog snapshot
     };
   }
+  
+  async savePendingBroadcast(id, payload) {
+    if (!this.data.broadcasts) this.data.broadcasts = {};
+    this.data.broadcasts[id] = { ...payload, createdAt: new Date().toISOString() };
+    await this.#persist();
+  }
+  
+  async getPendingBroadcast(id) {
+    return this.data.broadcasts?.[id] || null;
+  }
+  
+  async deletePendingBroadcast(id) {
+    if (this.data.broadcasts?.[id]) {
+      delete this.data.broadcasts[id];
+      await this.#persist();
+    }
+  }
 
   async init() {
     await fs.mkdir(path.dirname(this.filePath), { recursive: true });
@@ -306,6 +323,13 @@ class PostgresStore {
         preferred_venue_name TEXT NOT NULL DEFAULT '',
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+      
+      CREATE TABLE IF NOT EXISTS pending_broadcasts(
+        id TEXT PRIMARY KEY,
+        bn_text TEXT NOT NULL,
+        en_text TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
 
       CREATE TABLE IF NOT EXISTS movie_alerts (
         chat_id TEXT NOT NULL REFERENCES bot_users(chat_id) ON DELETE CASCADE,
@@ -380,6 +404,26 @@ class PostgresStore {
     };
   }
 
+  async savePendingBroadcast(id, payload) {
+    await this.pool.query(
+      `INSERT INTO pending_broadcasts (id, bn_text, en_text) VALUES ($1, $2, $3)`,
+      [id, payload.bnText, payload.enText]
+    );
+  }
+  
+  async getPendingBroadcast(id) {
+    const { rows } = await this.pool.query(
+      `SELECT bn_text, en_text FROM pending_broadcasts WHERE id = $1`,
+      [id]
+    );
+    if (!rows[0]) return null;
+    return { bnText: rows[0].bn_text, enText: rows[0].en_text };
+  }
+  
+  async deletePendingBroadcast(id) {
+    await this.pool.query(`DELETE FROM pending_broadcasts WHERE id = $1`, [id]);
+  }
+  
   async ensureUser(chatId, profile = {}) {
     const id = String(chatId);
     const { rows } = await this.pool.query(
