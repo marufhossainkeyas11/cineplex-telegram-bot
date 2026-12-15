@@ -36,7 +36,7 @@ class JsonFileStore {
     await fs.rename(tmp, this.filePath);
   }
 
-  async ensureUser(chatId) {
+  async ensureUser(chatId, profile = {}) {
     const key = String(chatId);
     if (!this.data.users[key]) {
       this.data.users[key] = {
@@ -45,11 +45,20 @@ class JsonFileStore {
         notifyNewMovies: false,
         preferredVenueId: null,
         preferredVenueName: "",
+        firstName: "",
+        username: "",
         createdAt: new Date().toISOString(),
       };
-      await this.#persist();
     }
-    return this.data.users[key];
+    const u = this.data.users[key];
+    if (profile.firstName !== undefined && profile.firstName) {
+      u.firstName = profile.firstName;
+    }
+    if (profile.username !== undefined && profile.username) {
+      u.username = profile.username;
+    }
+    await this.#persist();
+    return u;
   }
 
   async getUser(chatId) {
@@ -94,6 +103,10 @@ class JsonFileStore {
 
   async getNewMovieSubscribers() {
     return Object.values(this.data.users).filter((u) => u.notifyNewMovies);
+  }
+
+  async getAllUserChatIds() {
+    return Object.values(this.data.users).map((u) => u.chatId);
   }
 
   async getAlert(chatId, slug) {
@@ -222,6 +235,43 @@ class JsonFileStore {
     await this.#persist();
   }
 
+  async getAdminOverview() {
+    const users = Object.values(this.data.users);
+    const alerts = Object.values(this.data.alerts);
+
+    const alertsByMovie = new Map();
+    for (const a of alerts) {
+      const key = a.movieTitle || a.slug;
+      alertsByMovie.set(key, (alertsByMovie.get(key) || 0) + 1);
+    }
+
+    const topMovies = [...alertsByMovie.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 10)
+      .map(([title, count]) => ({ title, count }));
+
+    const userList = users
+      .map((u) => ({
+        chatId: u.chatId,
+        firstName: u.firstName || "",
+        username: u.username || "",
+        lang: u.lang,
+        notifyNewMovies: u.notifyNewMovies,
+        preferredVenueName: u.preferredVenueName || "",
+        alertCount: alerts.filter((a) => a.chatId === u.chatId).length,
+        createdAt: u.createdAt || "",
+      }))
+      .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+
+    return {
+      totalUsers: users.length,
+      totalAlerts: alerts.length,
+      newMovieSubscribers: users.filter((u) => u.notifyNewMovies).length,
+      topMovies,
+      userList,
+    };
+  }
+
   async getStats() {
     return {
       users: Object.keys(this.data.users).length,
@@ -281,9 +331,11 @@ class PostgresStore {
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
 
-      -- Safe idempotent migrations for existing Neon/Supabase deployments
+      -- Safe idempotent migrations for existing deployments
       ALTER TABLE bot_users ADD COLUMN IF NOT EXISTS preferred_venue_id TEXT;
       ALTER TABLE bot_users ADD COLUMN IF NOT EXISTS preferred_venue_name TEXT NOT NULL DEFAULT '';
+      ALTER TABLE bot_users ADD COLUMN IF NOT EXISTS first_name TEXT NOT NULL DEFAULT '';
+      ALTER TABLE bot_users ADD COLUMN IF NOT EXISTS username TEXT NOT NULL DEFAULT '';
       ALTER TABLE movie_alerts ADD COLUMN IF NOT EXISTS movie_id TEXT NOT NULL DEFAULT '';
       ALTER TABLE movie_alerts ADD COLUMN IF NOT EXISTS target_venue_id TEXT;
       ALTER TABLE movie_alerts ADD COLUMN IF NOT EXISTS target_venue_name TEXT NOT NULL DEFAULT '';
@@ -301,6 +353,8 @@ class PostgresStore {
       notifyNewMovies: Boolean(row.notify_new_movies),
       preferredVenueId: row.preferred_venue_id || null,
       preferredVenueName: row.preferred_venue_name || "",
+      firstName: row.first_name || "",
+      username: row.username || "",
     };
   }
 
@@ -323,20 +377,22 @@ class PostgresStore {
     };
   }
 
-  async ensureUser(chatId) {
+  async ensureUser(chatId, profile = {}) {
     const id = String(chatId);
     const { rows } = await this.pool.query(
-      `INSERT INTO bot_users (chat_id) VALUES ($1)
-       ON CONFLICT (chat_id) DO UPDATE SET chat_id = EXCLUDED.chat_id
-       RETURNING chat_id, lang, notify_new_movies, preferred_venue_id, preferred_venue_name`,
-      [id]
+      `INSERT INTO bot_users (chat_id, first_name, username) VALUES ($1, $2, $3)
+       ON CONFLICT (chat_id) DO UPDATE SET
+         first_name = COALESCE(NULLIF(EXCLUDED.first_name, ''), bot_users.first_name),
+         username = COALESCE(NULLIF(EXCLUDED.username, ''), bot_users.username)
+       RETURNING chat_id, lang, notify_new_movies, preferred_venue_id, preferred_venue_name, first_name, username`,
+      [id, profile.firstName || "", profile.username || ""]
     );
     return this.#mapUser(rows[0]);
   }
 
   async getUser(chatId) {
     const { rows } = await this.pool.query(
-      `SELECT chat_id, lang, notify_new_movies, preferred_venue_id, preferred_venue_name
+      `SELECT chat_id, lang, notify_new_movies, preferred_venue_id, preferred_venue_name, first_name, username
        FROM bot_users WHERE chat_id = $1`,
       [String(chatId)]
     );
@@ -386,6 +442,11 @@ class PostgresStore {
       `SELECT chat_id, lang FROM bot_users WHERE notify_new_movies = TRUE`
     );
     return rows.map((r) => ({ chatId: r.chat_id, lang: r.lang || "bn" }));
+  }
+
+  async getAllUserChatIds() {
+    const { rows } = await this.pool.query(`SELECT chat_id FROM bot_users`);
+    return rows.map((r) => r.chat_id);
   }
 
   async getAlert(chatId, slug) {
@@ -565,41 +626,6 @@ class PostgresStore {
   }
 
   async getAdminOverview() {
-    const users = Object.values(this.data.users);
-    const alerts = Object.values(this.data.alerts);
-
-    const alertsByMovie = new Map();
-    for (const a of alerts) {
-      const key = a.movieTitle || a.slug;
-      alertsByMovie.set(key, (alertsByMovie.get(key) || 0) + 1);
-    }
-
-    const topMovies = [...alertsByMovie.entries()]
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 10)
-      .map(([title, count]) => ({ title, count }));
-
-    const userList = users
-      .map((u) => ({
-        chatId: u.chatId,
-        lang: u.lang,
-        notifyNewMovies: u.notifyNewMovies,
-        preferredVenueName: u.preferredVenueName || "",
-        alertCount: alerts.filter((a) => a.chatId === u.chatId).length,
-        createdAt: u.createdAt || "",
-      }))
-      .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
-
-    return {
-      totalUsers: users.length,
-      totalAlerts: alerts.length,
-      newMovieSubscribers: users.filter((u) => u.notifyNewMovies).length,
-      topMovies,
-      userList,
-    };
-  }
-
-    async getAdminOverview() {
     const [totals, topMovies, userRows] = await Promise.all([
       this.pool.query(`
         SELECT
@@ -619,6 +645,8 @@ class PostgresStore {
       this.pool.query(`
         SELECT
           u.chat_id,
+          u.first_name,
+          u.username,
           u.lang,
           u.notify_new_movies,
           u.preferred_venue_name,
@@ -626,7 +654,7 @@ class PostgresStore {
           COUNT(a.slug)::int AS alert_count
         FROM bot_users u
         LEFT JOIN movie_alerts a ON a.chat_id = u.chat_id
-        GROUP BY u.chat_id, u.lang, u.notify_new_movies, u.preferred_venue_name, u.created_at
+        GROUP BY u.chat_id, u.first_name, u.username, u.lang, u.notify_new_movies, u.preferred_venue_name, u.created_at
         ORDER BY u.created_at DESC
       `),
     ]);
@@ -638,6 +666,8 @@ class PostgresStore {
       topMovies: topMovies.rows.map((r) => ({ title: r.title, count: r.count })),
       userList: userRows.rows.map((r) => ({
         chatId: r.chat_id,
+        firstName: r.first_name || "",
+        username: r.username || "",
         lang: r.lang,
         notifyNewMovies: r.notify_new_movies,
         preferredVenueName: r.preferred_venue_name || "",
@@ -646,7 +676,7 @@ class PostgresStore {
       })),
     };
   }
-  
+
   async getStats() {
     const [u, a, s] = await Promise.all([
       this.pool.query(`SELECT COUNT(*)::int AS c FROM bot_users`),
