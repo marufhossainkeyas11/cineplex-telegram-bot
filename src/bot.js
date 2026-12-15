@@ -653,7 +653,7 @@ export function createBot(storage) {
     const enCount = users.length - bnCount;
 
     const id = Math.random().toString(36).slice(2, 10);
-    pendingBroadcasts.set(id, { bnText, enText, total: users.length });
+    await storage.savePendingBroadcast(id, { bnText, enText });
 
     const kb = new InlineKeyboard()
       .text("✅ পাঠান", `bc_ok:${id}`)
@@ -676,8 +676,8 @@ export function createBot(storage) {
       return safeAnswerCallbackQuery(ctx);
     }
     const id = ctx.match[1];
-    const pending = pendingBroadcasts.get(id);
-    pendingBroadcasts.delete(id);
+    const pending = await storage.getPendingBroadcast(id);
+    await storage.deletePendingBroadcast(id);
     await safeAnswerCallbackQuery(ctx);
 
     if (!pending) {
@@ -707,7 +707,7 @@ export function createBot(storage) {
       return safeAnswerCallbackQuery(ctx);
     }
     const id = ctx.match[1];
-    pendingBroadcasts.delete(id);
+    await storage.deletePendingBroadcast(id);
     await safeAnswerCallbackQuery(ctx, { text: "বাতিল করা হয়েছে।" });
     await ctx.reply("❌ Broadcast বাতিল করা হয়েছে।");
   }));
