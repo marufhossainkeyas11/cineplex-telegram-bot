@@ -8,7 +8,12 @@ import {
   getVenues,
 } from "./api.js";
 import { config } from "./config.js";
-import { registerDateAlerts, showDateAlerts } from "./dateAlerts.js";
+import {
+  allBranchesLabel,
+  capacityRefusal,
+  formatDateLabel,
+  registerDatePicker,
+} from "./dateAlerts.js";
 import {
   escapeHtml,
   formatMovieDetailCard,
@@ -146,7 +151,7 @@ async function renderMovieCard(ctx, storage, { listKey, movies, index, lang }) {
   const safeIndex = ((index % movies.length) + movies.length) % movies.length;
   const movie = movies[safeIndex];
   const meta = await getCatalogMeta();
-  const alert = await storage.getAlert(ctx.chat.id, movie.slug);
+  const alert = await storage.hasAlert(ctx.chat.id, movie.slug);
   const mKey = movieKey(movie);
 
   const caption =
@@ -185,7 +190,7 @@ async function renderMovieCard(ctx, storage, { listKey, movies, index, lang }) {
 
 async function renderAlertSetupMenu(ctx, storage, movie, user) {
   const venues = await getVenues();
-  const existing = await storage.getAlert(ctx.chat.id, movie.slug);
+  const existing = await storage.listMovieAlerts(ctx.chat.id, movie.slug);
   const mKey = movieKey(movie);
   const title = escapeHtml(getLocalizedText(movie.title, user.lang));
 
@@ -229,18 +234,23 @@ async function renderAlertSetupMenu(ctx, storage, movie, user) {
   });
   if (venues.length % 2 === 1) kb.row();
 
-  if (existing) {
-    kb.text(
-      user.lang === "bn" ? "❌ বর্তমান অ্যালার্ট বাতিল করুন" : "❌ Remove Current Alert",
-      `unalert:${mKey}`
-    );
-  }
-
-  const currentStatus = existing
-    ? user.lang === "bn"
-      ? `\n\n✅ বর্তমান অ্যালার্ট: <b>${escapeHtml(existing.targetVenueName || "সব ব্রাঞ্চ")}</b>${existing.alertMode === "new_shows" ? " (প্রতিটি নতুন শো)" : ""}`
-      : `\n\n✅ Active alert: <b>${escapeHtml(existing.targetVenueName || "All Branches")}</b>${existing.alertMode === "new_shows" ? " (Every new show)" : ""}`
+  const currentStatus = existing.length
+    ? "\n\n" +
+      existing
+        .map((a) => {
+          const scope = escapeHtml(a.targetVenueName || allBranchesLabel(user.lang));
+          const date = a.targetDate ? ` · ${escapeHtml(formatDateLabel(a.targetDate, user.lang))}` : "";
+          const mode = a.alertMode === "new_shows" ? " 🔁" : "";
+          return `✅ <b>${scope}</b>${date}${mode}`;
+        })
+        .join("\n")
     : "";
+
+  for (const a of existing) {
+    const scope = a.targetVenueName || allBranchesLabel(user.lang);
+    const date = a.targetDate ? ` · ${formatDateLabel(a.targetDate, user.lang)}` : "";
+    kb.text(`❌ ${scope.slice(0, 20)}${date}`, `unalert:${a.id}`).row();
+  }
 
   const text =
     user.lang === "bn"
@@ -248,7 +258,6 @@ async function renderAlertSetupMenu(ctx, storage, movie, user) {
       : `🔔 <b>Set Ticket Alert</b>\n🎬 <b>${title}</b>\n\nWhich branch do you want to monitor?${currentStatus}`;
 
   await ctx.reply(text, { parse_mode: "HTML", reply_markup: kb });
-  await showDateAlerts(ctx, storage);
 }
 
 async function renderMovieShowtimes(ctx, storage, movie, venue, user) {
@@ -317,7 +326,6 @@ async function getFilteredMovies(listKey) {
 }
 
 // Pending broadcasts waiting for owner confirmation (in-memory, owner-only)
-const pendingBroadcasts = new Map(); // id -> message text
 
 function isOwner(ctx) {
   return Boolean(config.ownerId) && String(ctx.chat?.id) === String(config.ownerId);
@@ -507,12 +515,13 @@ export function createBot(storage) {
     const lines = [];
     alerts.forEach((a) => {
       const label = a.movieTitle || a.slug;
-      const scope = a.targetVenueName || (user.lang === "bn" ? "সব ব্রাঞ্চ" : "All Branches");
+      const scope = a.targetVenueName || allBranchesLabel(user.lang);
+      const date = a.targetDate ? ` — 📅 ${escapeHtml(formatDateLabel(a.targetDate, user.lang))}` : "";
       const modeTag = a.alertMode === "new_shows" ? " 🔁" : "";
-      lines.push(`• <b>${escapeHtml(label)}</b> — 🏢 ${escapeHtml(scope)}${modeTag}`);
+      lines.push(`• <b>${escapeHtml(label)}</b>${date} — 🏢 ${escapeHtml(scope)}${modeTag}`);
       const mKey = (a.movieId || a.slug).slice(0, 12);
-      kb.text(`📖 ${label.slice(0, 22)}`, `mv:${mKey}`)
-        .text("❌", `unalert:${mKey}`)
+      kb.text(`📖 ${label.slice(0, 18)}${a.targetDate ? ` · ${formatDateLabel(a.targetDate, user.lang)}` : ""}`, `mv:${mKey}`)
+        .text("❌", `unalert:${a.id}`)
         .row();
     });
 
@@ -867,7 +876,7 @@ export function createBot(storage) {
     const [detail, meta, alert] = await Promise.all([
       getMovieDetail(slug).catch(() => matched),
       getCatalogMeta(),
-      storage.getAlert(ctx.chat.id, slug),
+      storage.hasAlert(ctx.chat.id, slug),
     ]);
 
     if (!detail) {
@@ -1009,10 +1018,21 @@ export function createBot(storage) {
     const title = getLocalizedText(movie.title, user.lang);
     const alertMode = modeFlag === "1" ? "new_shows" : "ticket_drop";
 
+    const refusal = await capacityRefusal(
+      storage,
+      ctx.chat.id,
+      { slug: movie.slug, targetDate: null, targetVenueId },
+      user.lang
+    );
+    if (refusal) {
+      return safeAnswerCallbackQuery(ctx, { text: refusal, show_alert: true });
+    }
+
     await storage.upsertAlert(ctx.chat.id, {
       slug: movie.slug,
       movieId: movie.id,
       movieTitle: title,
+      targetDate: null,
       targetVenueId,
       targetVenueName,
       alertMode,
@@ -1032,14 +1052,12 @@ export function createBot(storage) {
 
   // Callback: Remove alert
   bot.callbackQuery(/^unalert:(.+)$/, safeHandler(async (ctx) => {
-    const key = ctx.match[1];
     const user = await storage.ensureUser(ctx.chat.id);
-    const matched = await resolveMovieByKey(key);
-    const slug = matched?.slug || key;
-
-    await storage.removeAlert(ctx.chat.id, slug);
+    const removed = await storage.removeAlert(ctx.match[1], ctx.chat.id);
     await safeAnswerCallbackQuery(ctx, {
-      text: user.lang === "bn" ? "অ্যালার্ট মুছে ফেলা হয়েছে।" : "Alert removed.",
+      text: removed
+        ? user.lang === "bn" ? "অ্যালার্ট মুছে ফেলা হয়েছে।" : "Alert removed."
+        : user.lang === "bn" ? "এই অ্যালার্টটি আর পাওয়া যায়নি।" : "This alert no longer exists.",
     });
     try {
       await ctx.deleteMessage();
@@ -1123,7 +1141,7 @@ export function createBot(storage) {
     await runSearch(ctx, text);
   }));
 
-  registerDateAlerts(bot, storage, {
+  registerDatePicker(bot, storage, {
     resolveMovieByKey,
     resolveVenueByKey,
     getAllBranchesShows,
