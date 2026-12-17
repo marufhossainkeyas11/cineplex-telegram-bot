@@ -8,6 +8,7 @@ import {
   getVenues,
 } from "./api.js";
 import { config } from "./config.js";
+import { registerDateAlerts, showDateAlerts } from "./dateAlerts.js";
 import {
   escapeHtml,
   formatMovieDetailCard,
@@ -189,6 +190,11 @@ async function renderAlertSetupMenu(ctx, storage, movie, user) {
   const title = escapeHtml(getLocalizedText(movie.title, user.lang));
 
   const kb = new InlineKeyboard();
+  
+  kb.text(
+    user.lang === "bn" ? "📅 নির্দিষ্ট তারিখ" : "📅 Specific Date",
+    `dd:${mKey}`
+  ).row();
 
   kb.text(
     user.lang === "bn"
@@ -242,6 +248,7 @@ async function renderAlertSetupMenu(ctx, storage, movie, user) {
       : `🔔 <b>Set Ticket Alert</b>\n🎬 <b>${title}</b>\n\nWhich branch do you want to monitor?${currentStatus}`;
 
   await ctx.reply(text, { parse_mode: "HTML", reply_markup: kb });
+  await showDateAlerts(ctx, storage);
 }
 
 async function renderMovieShowtimes(ctx, storage, movie, venue, user) {
@@ -1116,6 +1123,12 @@ export function createBot(storage) {
     await runSearch(ctx, text);
   }));
 
+  registerDateAlerts(bot, storage, {
+    resolveMovieByKey,
+    resolveVenueByKey,
+    getAllBranchesShows,
+  });
+  
   bot.catch((err) => {
     if (err?.error?.error_code === 403) return; // user blocked the bot
     console.error("[bot] Unhandled error:", err?.error?.message || err.message);
