@@ -1,7 +1,7 @@
 import { InlineKeyboard } from "grammy";
 import { getActiveMovies, getAllBranchesShows } from "./api.js";
 import { config } from "./config.js";
-import { runDateAlertCheck } from "./dateAlerts.js";
+import { todayDhaka } from "./dateAlerts.js";
 import {
   diffMovies,
   evaluateZeroMissAlerts,
@@ -82,7 +82,7 @@ export async function runCatalogCheck(bot, storage) {
 
   try {
     // 1. Fetch live catalog AND scrape all 9 branches' RSC showtimes in parallel
-    const [currentMovies, branchData, prevSnapshots, allAlerts] = await Promise.all([
+    const [currentMovies, branchData, prevSnapshots, storedAlerts] = await Promise.all([
       getActiveMovies({ forceRefresh: true }),
       getAllBranchesShows({ forceRefresh: true }),
       storage.getSnapshotsMap(),
@@ -95,7 +95,18 @@ export async function runCatalogCheck(bot, storage) {
     summary.totalShows = branchData.shows.length;
     summary.sellingShows = branchData.shows.filter(isShowSelling).length;
 
-    // 2. ZERO-MISS TICKET DROP EVALUATION (Live Branch Shows + Catalog Fallback)
+    // Dated alerts whose date has passed can never fire again: drop them first
+    const today = todayDhaka();
+    const allAlerts = [];
+    for (const alert of storedAlerts) {
+      if (alert.targetDate && alert.targetDate < today) {
+        await storage.removeAlertById(alert.id).catch(() => {});
+        continue;
+      }
+      allAlerts.push(alert);
+    }
+
+    // 2. TICKET DROP EVALUATION (one path for movie-wide, branch and dated alerts)
     const dispatches = evaluateZeroMissAlerts({
       alerts: allAlerts,
       currentMovies,
@@ -128,29 +139,14 @@ export async function runCatalogCheck(bot, storage) {
       if (sent) {
         summary.ticketAlertsSent += 1;
         if (shouldRemoveAfterSend) {
-          await storage.removeAlert(alert.chatId, alert.slug).catch(() => {});
+          await storage.removeAlertById(alert.id).catch(() => {});
         } else {
-          await storage
-            .markAlertNotified(alert.chatId, alert.slug, newShowIds)
-            .catch(() => {});
+          await storage.markAlertNotified(alert.id, newShowIds).catch(() => {});
         }
       }
       await sleep(50);
     }
-    
-    // 2b. Per-date ticket alerts. Runs separately, and errors never stop the rest of the check.
-    try {
-      const dateSummary = await runDateAlertCheck({
-        bot,
-        storage,
-        branchData,
-        currentMovies,
-      });
-      if (dateSummary.sent) console.log("[date-alert] sent:", dateSummary);
-    } catch (err) {
-      console.error("[date-alert] check failed:", err?.message || err);
-    }
-    
+
     // 3. Catalog-level secondary events (Release date changes, New formats, New movies)
     const catalogEvents = diffMovies(prevSnapshots, currentMovies);
     await storage.saveSnapshots(currentMovies);
