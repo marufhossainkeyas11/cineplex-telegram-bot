@@ -325,7 +325,7 @@ async function getFilteredMovies(listKey) {
   return all;
 }
 
-// Pending broadcasts waiting for owner confirmation (in-memory, owner-only)
+// Pending broadcasts waiting for owner confirmation are stored via storage (owner-only)
 
 function isOwner(ctx) {
   return Boolean(config.ownerId) && String(ctx.chat?.id) === String(config.ownerId);
@@ -702,20 +702,62 @@ export function createBot(storage) {
     }
 
     const users = await storage.getAllUsersWithLang();
-    let sent = 0;
-    let failed = 0;
+    const total = users.length;
+    const stats = { sent: 0, blocked: 0, failed: 0 };
+    const render = (done, final) =>
+      `${final ? "✅ Broadcast শেষ" : "📤 পাঠানো হচ্ছে..."} ${done}/${total}\n\n` +
+      `✅ পৌঁছেছে: ${stats.sent}\n🚫 Bot block করেছে: ${stats.blocked}\n⚠️ ব্যর্থ: ${stats.failed}`;
+
+    const progress = await ctx.reply(render(0, false));
+    const updateProgress = async (done, final) => {
+      try {
+        await bot.api.editMessageText(ctx.chat.id, progress.message_id, render(done, final));
+      } catch {
+        // edit can fail if the text did not change; ignore
+      }
+    };
+
+    // Retries 429 (rate limit) and transient errors. 403 means the user blocked the bot.
+    const sendOne = async (chatId, text) => {
+      for (let attempt = 1; attempt <= 3; attempt += 1) {
+        try {
+          await bot.api.sendMessage(chatId, text, { parse_mode: "HTML" });
+          return "sent";
+        } catch (err) {
+          if (err?.error_code === 403) return "blocked";
+          if (err?.error_code === 429 && attempt < 3) {
+            await new Promise((r) => setTimeout(r, (err.parameters?.retry_after || 1) * 1000));
+            continue;
+          }
+          if (attempt < 3) {
+            await new Promise((r) => setTimeout(r, 500 * attempt));
+            continue;
+          }
+          return "failed";
+        }
+      }
+      return "failed";
+    };
+
+    let done = 0;
     for (const u of users) {
       const text = u.lang === "en" ? pending.enText : pending.bnText;
-      try {
-        await bot.api.sendMessage(u.chatId, text, { parse_mode: "HTML" });
-        sent += 1;
-      } catch {
-        failed += 1;
+      const result = await sendOne(u.chatId, text);
+      if (result === "sent") stats.sent += 1;
+      else if (result === "blocked") stats.blocked += 1;
+      else stats.failed += 1;
+
+      done += 1;
+      if (done % 20 === 0 || done === total) {
+        await updateProgress(done, done === total);
       }
-      await new Promise((r) => setTimeout(r, 50)); // Telegram rate limit এড়াতে
+      await new Promise((r) => setTimeout(r, 50));
     }
 
-    await ctx.reply(`✅ Broadcast শেষ। পাঠানো হয়েছে: ${sent}, ব্যর্থ: ${failed}`);
+    if (total === 0) await updateProgress(0, true);
+    await ctx.reply(
+      `✅ Broadcast শেষ। পৌঁছেছে: ${stats.sent}, block: ${stats.blocked}, ব্যর্থ: ${stats.failed}`
+    );
   }));
 
   bot.callbackQuery(/^bc_no:(.+)$/, safeHandler(async (ctx) => {
