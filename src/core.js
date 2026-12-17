@@ -305,9 +305,11 @@ export function evaluateZeroMissAlerts({
     );
 
     const allMovieSellingShows = sellingByMovieId.get(movie.id) || [];
-    const matchingShows = alert.targetVenueId
-      ? allMovieSellingShows.filter((s) => s.venueId === alert.targetVenueId)
-      : allMovieSellingShows;
+    const matchingShows = allMovieSellingShows.filter(
+      (s) =>
+        (!alert.targetVenueId || s.venueId === alert.targetVenueId) &&
+        (!alert.targetDate || s.date === alert.targetDate)
+    );
 
     const freshShows = matchingShows.filter((s) => !alreadyNotifiedIds.has(s.id));
 
@@ -329,7 +331,7 @@ export function evaluateZeroMissAlerts({
 
     // Signal 2 (Backup): Catalog flipped to isNowShowing=true (only if user watches All Branches
     // and we haven't already notified them via Signal 1)
-    if (!alert.targetVenueId && !alert.ticketNotified) {
+    if (!alert.targetVenueId && !alert.targetDate && !alert.ticketNotified) {
       const prev = prevSnapshotsMap?.get(movie.slug);
       const flippedNowShowing =
         Boolean(movie.isNowShowing) && (!prev || !prev.isNowShowing || prev.isUpcoming);
