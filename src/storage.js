@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { config } from "./config.js";
 
@@ -12,24 +13,9 @@ class JsonFileStore {
       users: {},
       alerts: {}, // `${chatId}:${slug}` -> alert object
       snapshots: {}, // slug -> catalog snapshot
+      broadcasts: {}, // id -> pending broadcast payload
+      dateAlerts: {}, // id -> per-date alert
     };
-  }
-  
-  async savePendingBroadcast(id, payload) {
-    if (!this.data.broadcasts) this.data.broadcasts = {};
-    this.data.broadcasts[id] = { ...payload, createdAt: new Date().toISOString() };
-    await this.#persist();
-  }
-  
-  async getPendingBroadcast(id) {
-    return this.data.broadcasts?.[id] || null;
-  }
-  
-  async deletePendingBroadcast(id) {
-    if (this.data.broadcasts?.[id]) {
-      delete this.data.broadcasts[id];
-      await this.#persist();
-    }
   }
 
   async init() {
@@ -41,6 +27,8 @@ class JsonFileStore {
         users: parsed.users || {},
         alerts: parsed.alerts || {},
         snapshots: parsed.snapshots || {},
+        broadcasts: parsed.broadcasts || {},
+        dateAlerts: parsed.dateAlerts || {},
       };
     } catch {
       await this.#persist();
@@ -52,6 +40,26 @@ class JsonFileStore {
     await fs.writeFile(tmp, JSON.stringify(this.data, null, 2), "utf8");
     await fs.rename(tmp, this.filePath);
   }
+
+  // ---------- pending broadcasts ----------
+
+  async savePendingBroadcast(id, payload) {
+    this.data.broadcasts[id] = { ...payload, createdAt: new Date().toISOString() };
+    await this.#persist();
+  }
+
+  async getPendingBroadcast(id) {
+    return this.data.broadcasts[id] || null;
+  }
+
+  async deletePendingBroadcast(id) {
+    if (this.data.broadcasts[id]) {
+      delete this.data.broadcasts[id];
+      await this.#persist();
+    }
+  }
+
+  // ---------- users ----------
 
   async ensureUser(chatId, profile = {}) {
     const key = String(chatId);
@@ -129,6 +137,8 @@ class JsonFileStore {
     }));
   }
 
+  // ---------- movie alerts (one per movie) ----------
+
   async getAlert(chatId, slug) {
     return this.data.alerts[`${chatId}:${slug}`] || null;
   }
@@ -183,12 +193,16 @@ class JsonFileStore {
   }
 
   async removeAllForUser(chatId) {
-    const keyPrefix = `${chatId}:`;
+    const id = String(chatId);
+    const keyPrefix = `${id}:`;
     for (const k of Object.keys(this.data.alerts)) {
       if (k.startsWith(keyPrefix)) delete this.data.alerts[k];
     }
-    if (this.data.users[String(chatId)]) {
-      this.data.users[String(chatId)].notifyNewMovies = false;
+    for (const [dk, a] of Object.entries(this.data.dateAlerts)) {
+      if (a.chatId === id) delete this.data.dateAlerts[dk];
+    }
+    if (this.data.users[id]) {
+      this.data.users[id].notifyNewMovies = false;
     }
     await this.#persist();
   }
@@ -233,6 +247,92 @@ class JsonFileStore {
     }
   }
 
+  // ---------- per-date alerts ----------
+
+  async countDateAlerts(chatId) {
+    const cid = String(chatId);
+    return Object.values(this.data.dateAlerts).filter((a) => a.chatId === cid).length;
+  }
+
+  async addDateAlert(
+    chatId,
+    { slug, movieId = "", movieTitle = "", targetDate, targetVenueId = "", targetVenueName = "" }
+  ) {
+    await this.ensureUser(chatId);
+    const cid = String(chatId);
+    const venueId = targetVenueId || "";
+
+    const existing = Object.values(this.data.dateAlerts).find(
+      (a) =>
+        a.chatId === cid &&
+        a.slug === slug &&
+        a.targetDate === targetDate &&
+        (a.targetVenueId || "") === venueId
+    );
+    if (existing) {
+      existing.movieId = movieId;
+      existing.movieTitle = movieTitle;
+      existing.targetVenueName = targetVenueName || "";
+      await this.#persist();
+      return { ...existing };
+    }
+
+    const id = randomUUID();
+    const rec = {
+      id,
+      chatId: cid,
+      slug,
+      movieId,
+      movieTitle,
+      targetDate,
+      targetVenueId: venueId,
+      targetVenueName: targetVenueName || "",
+      notifiedShowIds: [],
+      createdAt: new Date().toISOString(),
+    };
+    this.data.dateAlerts[id] = rec;
+    await this.#persist();
+    return { ...rec };
+  }
+
+  async listDateAlerts(chatId) {
+    const cid = String(chatId);
+    return Object.values(this.data.dateAlerts)
+      .filter((a) => a.chatId === cid)
+      .sort((a, b) => a.targetDate.localeCompare(b.targetDate));
+  }
+
+  async removeDateAlert(id, chatId) {
+    const rec = this.data.dateAlerts[id];
+    if (!rec || rec.chatId !== String(chatId)) return false;
+    delete this.data.dateAlerts[id];
+    await this.#persist();
+    return true;
+  }
+
+  async removeDateAlertById(id) {
+    if (this.data.dateAlerts[id]) {
+      delete this.data.dateAlerts[id];
+      await this.#persist();
+    }
+  }
+
+  async getAllDateAlerts() {
+    return Object.values(this.data.dateAlerts).map((a) => ({
+      ...a,
+      lang: this.data.users[a.chatId]?.lang || "bn",
+    }));
+  }
+
+  async markDateAlertNotified(id, showIds = []) {
+    const rec = this.data.dateAlerts[id];
+    if (!rec) return;
+    rec.notifiedShowIds = Array.from(new Set(showIds)).slice(-200);
+    await this.#persist();
+  }
+
+  // ---------- catalog snapshots ----------
+
   async getSnapshotsMap() {
     return new Map(Object.entries(this.data.snapshots));
   }
@@ -254,6 +354,8 @@ class JsonFileStore {
     }
     await this.#persist();
   }
+
+  // ---------- admin ----------
 
   async getAdminOverview() {
     const users = Object.values(this.data.users);
@@ -296,6 +398,7 @@ class JsonFileStore {
     return {
       users: Object.keys(this.data.users).length,
       alerts: Object.keys(this.data.alerts).length,
+      dateAlerts: Object.keys(this.data.dateAlerts).length,
       snapshots: Object.keys(this.data.snapshots).length,
       backend: "json-file",
     };
@@ -323,8 +426,8 @@ class PostgresStore {
         preferred_venue_name TEXT NOT NULL DEFAULT '',
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
-      
-      CREATE TABLE IF NOT EXISTS pending_broadcasts(
+
+      CREATE TABLE IF NOT EXISTS pending_broadcasts (
         id TEXT PRIMARY KEY,
         bn_text TEXT NOT NULL,
         en_text TEXT NOT NULL,
@@ -344,6 +447,20 @@ class PostgresStore {
         reminded_before_release BOOLEAN NOT NULL DEFAULT FALSE,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         PRIMARY KEY (chat_id, slug)
+      );
+
+      CREATE TABLE IF NOT EXISTS date_alerts (
+        id TEXT PRIMARY KEY,
+        chat_id TEXT NOT NULL REFERENCES bot_users(chat_id) ON DELETE CASCADE,
+        slug TEXT NOT NULL,
+        movie_id TEXT NOT NULL DEFAULT '',
+        movie_title TEXT NOT NULL DEFAULT '',
+        target_date TEXT NOT NULL,
+        target_venue_id TEXT NOT NULL DEFAULT '',
+        target_venue_name TEXT NOT NULL DEFAULT '',
+        notified_show_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (chat_id, slug, target_date, target_venue_id)
       );
 
       CREATE TABLE IF NOT EXISTS movie_snapshots (
@@ -404,13 +521,33 @@ class PostgresStore {
     };
   }
 
+  #mapDateAlert(row) {
+    return {
+      id: row.id,
+      chatId: row.chat_id,
+      slug: row.slug,
+      movieId: row.movie_id || "",
+      movieTitle: row.movie_title || "",
+      targetDate: row.target_date,
+      targetVenueId: row.target_venue_id || "",
+      targetVenueName: row.target_venue_name || "",
+      notifiedShowIds: Array.isArray(row.notified_show_ids)
+        ? row.notified_show_ids
+        : [],
+      lang: row.lang || "bn",
+      createdAt: row.created_at,
+    };
+  }
+
+  // ---------- pending broadcasts ----------
+
   async savePendingBroadcast(id, payload) {
     await this.pool.query(
       `INSERT INTO pending_broadcasts (id, bn_text, en_text) VALUES ($1, $2, $3)`,
       [id, payload.bnText, payload.enText]
     );
   }
-  
+
   async getPendingBroadcast(id) {
     const { rows } = await this.pool.query(
       `SELECT bn_text, en_text FROM pending_broadcasts WHERE id = $1`,
@@ -419,11 +556,13 @@ class PostgresStore {
     if (!rows[0]) return null;
     return { bnText: rows[0].bn_text, enText: rows[0].en_text };
   }
-  
+
   async deletePendingBroadcast(id) {
     await this.pool.query(`DELETE FROM pending_broadcasts WHERE id = $1`, [id]);
   }
-  
+
+  // ---------- users ----------
+
   async ensureUser(chatId, profile = {}) {
     const id = String(chatId);
     const { rows } = await this.pool.query(
@@ -506,6 +645,8 @@ class PostgresStore {
     }));
   }
 
+  // ---------- movie alerts (one per movie) ----------
+
   async getAlert(chatId, slug) {
     const { rows } = await this.pool.query(
       `SELECT a.*, u.lang FROM movie_alerts a
@@ -579,6 +720,7 @@ class PostgresStore {
   async removeAllForUser(chatId) {
     const id = String(chatId);
     await this.pool.query(`DELETE FROM movie_alerts WHERE chat_id = $1`, [id]);
+    await this.pool.query(`DELETE FROM date_alerts WHERE chat_id = $1`, [id]);
     await this.pool.query(
       `UPDATE bot_users SET notify_new_movies = FALSE WHERE chat_id = $1`,
       [id]
@@ -635,6 +777,82 @@ class PostgresStore {
     );
   }
 
+  // ---------- per-date alerts ----------
+
+  async countDateAlerts(chatId) {
+    const { rows } = await this.pool.query(
+      `SELECT COUNT(*)::int AS c FROM date_alerts WHERE chat_id = $1`,
+      [String(chatId)]
+    );
+    return rows[0].c;
+  }
+
+  async addDateAlert(
+    chatId,
+    { slug, movieId = "", movieTitle = "", targetDate, targetVenueId = "", targetVenueName = "" }
+  ) {
+    await this.ensureUser(chatId);
+    const { rows } = await this.pool.query(
+      `INSERT INTO date_alerts
+         (id, chat_id, slug, movie_id, movie_title, target_date, target_venue_id, target_venue_name)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       ON CONFLICT (chat_id, slug, target_date, target_venue_id) DO UPDATE SET
+         movie_id = EXCLUDED.movie_id,
+         movie_title = EXCLUDED.movie_title,
+         target_venue_name = EXCLUDED.target_venue_name
+       RETURNING *`,
+      [
+        randomUUID(),
+        String(chatId),
+        slug,
+        movieId || "",
+        movieTitle || "",
+        targetDate,
+        targetVenueId || "",
+        targetVenueName || "",
+      ]
+    );
+    return this.#mapDateAlert(rows[0]);
+  }
+
+  async listDateAlerts(chatId) {
+    const { rows } = await this.pool.query(
+      `SELECT * FROM date_alerts WHERE chat_id = $1 ORDER BY target_date ASC`,
+      [String(chatId)]
+    );
+    return rows.map((r) => this.#mapDateAlert(r));
+  }
+
+  async removeDateAlert(id, chatId) {
+    const { rowCount } = await this.pool.query(
+      `DELETE FROM date_alerts WHERE id = $1 AND chat_id = $2`,
+      [id, String(chatId)]
+    );
+    return rowCount > 0;
+  }
+
+  async removeDateAlertById(id) {
+    await this.pool.query(`DELETE FROM date_alerts WHERE id = $1`, [id]);
+  }
+
+  async getAllDateAlerts() {
+    const { rows } = await this.pool.query(
+      `SELECT d.*, u.lang FROM date_alerts d
+       JOIN bot_users u ON u.chat_id = d.chat_id`
+    );
+    return rows.map((r) => this.#mapDateAlert(r));
+  }
+
+  async markDateAlertNotified(id, showIds = []) {
+    const merged = Array.from(new Set(showIds)).slice(-200);
+    await this.pool.query(
+      `UPDATE date_alerts SET notified_show_ids = $2::jsonb WHERE id = $1`,
+      [id, JSON.stringify(merged)]
+    );
+  }
+
+  // ---------- catalog snapshots ----------
+
   async getSnapshotsMap() {
     const { rows } = await this.pool.query(`SELECT * FROM movie_snapshots`);
     const map = new Map();
@@ -681,6 +899,8 @@ class PostgresStore {
       );
     }
   }
+
+  // ---------- admin ----------
 
   async getAdminOverview() {
     const [totals, topMovies, userRows] = await Promise.all([
@@ -735,14 +955,16 @@ class PostgresStore {
   }
 
   async getStats() {
-    const [u, a, s] = await Promise.all([
+    const [u, a, d, s] = await Promise.all([
       this.pool.query(`SELECT COUNT(*)::int AS c FROM bot_users`),
       this.pool.query(`SELECT COUNT(*)::int AS c FROM movie_alerts`),
+      this.pool.query(`SELECT COUNT(*)::int AS c FROM date_alerts`),
       this.pool.query(`SELECT COUNT(*)::int AS c FROM movie_snapshots`),
     ]);
     return {
       users: u.rows[0].c,
       alerts: a.rows[0].c,
+      dateAlerts: d.rows[0].c,
       snapshots: s.rows[0].c,
       backend: "postgres",
     };
