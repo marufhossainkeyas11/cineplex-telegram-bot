@@ -1,6 +1,7 @@
 import { InlineKeyboard } from "grammy";
 import { getActiveMovies, getAllBranchesShows } from "./api.js";
 import { config } from "./config.js";
+import { runDateAlertCheck } from "./dateAlerts.js";
 import {
   diffMovies,
   evaluateZeroMissAlerts,
@@ -122,6 +123,7 @@ export async function runCatalogCheck(bot, storage) {
         { showShowtimesBtn: true }
       );
 
+
       // Guaranteed at-least-once delivery: only mark/remove AFTER confirmed send!
       if (sent) {
         summary.ticketAlertsSent += 1;
@@ -135,7 +137,20 @@ export async function runCatalogCheck(bot, storage) {
       }
       await sleep(50);
     }
-
+    
+    // 2b. Per-date ticket alerts. Runs separately, and errors never stop the rest of the check.
+    try {
+      const dateSummary = await runDateAlertCheck({
+        bot,
+        storage,
+        branchData,
+        currentMovies,
+      });
+      if (dateSummary.sent) console.log("[date-alert] sent:", dateSummary);
+    } catch (err) {
+      console.error("[date-alert] check failed:", err?.message || err);
+    }
+    
     // 3. Catalog-level secondary events (Release date changes, New formats, New movies)
     const catalogEvents = diffMovies(prevSnapshots, currentMovies);
     await storage.saveSnapshots(currentMovies);
