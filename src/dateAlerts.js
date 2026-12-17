@@ -16,7 +16,7 @@ import {
 } from "./core.js";
 
 export const MAX_DATE_ALERTS_PER_USER = 10;
-const MAX_DATES_SHOWN = 10;
+const DATE_WINDOW_DAYS = 14;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const MONTHS_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -30,6 +30,16 @@ const MONTHS_BN = [
 // Today in Asia/Dhaka as YYYY-MM-DD
 export function todayDhaka() {
   return new Date(Date.now() + 6 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+// Next N days starting from today (Dhaka), as YYYY-MM-DD
+function upcomingDates(days) {
+  const today = todayDhaka();
+  return Array.from({ length: days }, (_, i) =>
+    new Date(Date.parse(`${today}T00:00:00Z`) + i * 86400000)
+      .toISOString()
+      .slice(0, 10)
+  );
 }
 
 const toYmd = (iso) => iso.replace(/-/g, ""); // 2026-12-25 -> 20261225
@@ -248,7 +258,7 @@ export function registerDateAlerts(bot, storage, deps) {
         : "That date has already passed. Please pick another one."
     );
 
-  // Step 1: movie -> list dates that have shows
+  // Step 1: movie -> show the next 14 days (shows may not exist yet, that's allowed)
   bot.callbackQuery(/^dd:([^:]+)$/, async (ctx) => {
     await safeAnswer(ctx);
     const user = await storage.ensureUser(ctx.chat.id);
@@ -257,31 +267,7 @@ export function registerDateAlerts(bot, storage, deps) {
     const movie = await resolveMovieByKey(ctx.match[1]);
     if (!movie) return;
 
-    let branchData;
-    try {
-      branchData = await getAllBranchesShows();
-    } catch {
-      return unavailable(ctx, lang);
-    }
-
-    const today = todayDhaka();
-    const dates = [
-      ...new Set(
-        branchData.shows
-          .filter((s) => s.movieId === movie.id && s.date >= today)
-          .map((s) => s.date)
-      ),
-    ]
-      .sort()
-      .slice(0, MAX_DATES_SHOWN);
-
-    if (!dates.length) {
-      return ctx.reply(
-        lang === "bn"
-          ? "এই মুভির জন্য সামনে কোনো শো পাওয়া যায়নি।"
-          : "No upcoming shows found for this movie."
-      );
-    }
+    const dates = upcomingDates(DATE_WINDOW_DAYS);
 
     const kb = new InlineKeyboard();
     dates.forEach((d, i) => {
@@ -295,7 +281,7 @@ export function registerDateAlerts(bot, storage, deps) {
     );
   });
 
-  // Step 2: date -> list branches that have shows that day
+  // Step 2: date -> list all branches (shows may not exist yet, that's allowed)
   bot.callbackQuery(/^dp:([^:]+):(\d{8})$/, async (ctx) => {
     await safeAnswer(ctx);
     const [, mKey, ymd] = ctx.match;
@@ -315,20 +301,7 @@ export function registerDateAlerts(bot, storage, deps) {
       return unavailable(ctx, lang);
     }
 
-    const venueIds = new Set(
-      branchData.shows
-        .filter((s) => s.movieId === movie.id && s.date === date)
-        .map((s) => s.venueId)
-    );
-    const venues = (branchData.venues || []).filter((v) => venueIds.has(v.id));
-
-    if (!venues.length) {
-      return ctx.reply(
-        lang === "bn"
-          ? "এই তারিখে এই মুভির কোনো শো পাওয়া যায়নি।"
-          : "No shows for this movie on that date."
-      );
-    }
+    const venues = branchData.venues || [];
 
     const kb = new InlineKeyboard().text(allBranchesLabel(lang), `dv:${mKey}:${ymd}:all`).row();
     venues.forEach((v, i) => {
