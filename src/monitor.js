@@ -265,7 +265,8 @@ export async function notifyFromWorker(bot, storage, { alertId, chatId, showIds 
     freshShows: shows,
     newShowIds: showIds,
     reason: alert.ticketNotified ? "NEW_SHOWS_DROPPED" : "LIVE_TICKETS_DROPPED",
-    shouldRemoveAfterSend: Boolean(alert.targetDate),
+    // Same rule as core.js: ticket_drop alerts finish after one send, new_shows alerts stay.
+    shouldRemoveAfterSend: alert.alertMode !== "new_shows",
   };
   const text = formatTicketDropAlertWithShows(
     dispatch,
