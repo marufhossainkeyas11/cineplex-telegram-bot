@@ -333,7 +333,7 @@ async function renderAlertSetupMenu(ctx, storage, movie, user) {
       ? `🔔 <b>টিকিট অ্যালার্ট সেট করুন</b>\n🎬 <b>${title}</b>\n\nকোন ব্রাঞ্চে টিকিট ছাড়লে অ্যালার্ট পেতে চান?${currentStatus}`
       : `🔔 <b>Set Ticket Alert</b>\n🎬 <b>${title}</b>\n\nWhich branch do you want to monitor?${currentStatus}`;
 
-  await ctx.reply(text, { parse_mode: "HTML", reply_markup: kb });
+  await showScreen(ctx, text, kb);
 }
 
 async function renderMovieShowtimes(ctx, storage, movie, venue, user) {
@@ -710,10 +710,14 @@ export function createBot(storage) {
           ? "🔔 আপনার কোনো মুভির টিকিট অ্যালার্ট সেট করা নেই।\n<b>🗓️ আসছে শীঘ্রই</b> বা <b>🎬 এখন চলছে</b> থেকে যেকোনো মুভিতে অ্যালার্ট চালু করুন।"
           : "🔔 You don't have any active ticket alerts yet.\nOpen <b>🗓️ Upcoming</b> or <b>🎬 Now Showing</b> to set branch alerts.";
 
-    await ctx.reply(text, { parse_mode: "HTML", reply_markup: kb });
+    await showScreen(ctx, text, kb);
   });
   bot.command("myalerts", handleMyAlerts);
   bot.hears(["🔔 আমার অ্যালার্ট", "🔔 My Alerts"], handleMyAlerts);
+  bot.callbackQuery("myal", safeHandler(async (ctx) => {
+    await safeAnswerCallbackQuery(ctx);
+    await handleMyAlerts(ctx);
+  }));
 
   // /search <query>
   const runSearch = async (ctx, query) => {
@@ -1402,6 +1406,8 @@ export function createBot(storage) {
           : `🔔 Alert set for "${title}" (${scopeLabel})!`,
       show_alert: true,
     });
+    // Redraw the menu so its "current alerts" list shows the change.
+    await renderAlertSetupMenu(ctx, storage, movie, user);
   }));
 
   // Callback: Remove alert
@@ -1413,11 +1419,6 @@ export function createBot(storage) {
         ? user.lang === "bn" ? "অ্যালার্ট মুছে ফেলা হয়েছে।" : "Alert removed."
         : user.lang === "bn" ? "এই অ্যালার্টটি আর পাওয়া যায়নি।" : "This alert no longer exists.",
     });
-    try {
-      await ctx.deleteMessage();
-    } catch {
-      // ignore
-    }
     await handleMyAlerts(ctx);
   }));
 
@@ -1434,11 +1435,6 @@ export function createBot(storage) {
           ? "🔕 নতুন মুভি অ্যালার্ট বন্ধ করা হয়েছে।"
           : "🔕 New movie alerts turned off.",
     });
-    try {
-      await ctx.deleteMessage();
-    } catch {
-      // ignore
-    }
     await handleMyAlerts(ctx);
   }));
 
@@ -1501,6 +1497,7 @@ export function createBot(storage) {
     resolveMovieByKey,
     resolveVenueByKey,
     getAllBranchesShows,
+    showScreen,
   });
   
   bot.catch((err) => {
