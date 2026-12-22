@@ -320,6 +320,19 @@ async function renderMovieShowtimes(ctx, storage, movie, venue, user) {
     config.publicSiteUrl
   );
 
+  // Per-show seat buttons. Only active when SEAT_URL_TEMPLATE is set, because the seat URL pattern must be confirmed first.
+  const bookable = movieShows.filter(isShowSelling).slice(0, 8);
+  if (config.seatUrlTemplate && bookable.length) {
+    kb.row();
+    bookable.forEach((s, idx) => {
+      kb.url(
+        `🎟️ ${formatTime12h(s.time)} · ${s.date}`,
+        config.seatUrlTemplate.replace("{id}", s.id)
+      );
+      if (idx % 2 === 1) kb.row();
+    });
+  }
+
   const others = venues.filter((v) => v.id !== venue.id);
   if (others.length > 0) {
     kb.row();
