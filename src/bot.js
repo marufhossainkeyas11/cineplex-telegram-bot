@@ -160,6 +160,20 @@ async function sendPhotoOrText(ctx, photoUrl, text, replyMarkup) {
   });
 }
 
+// Navigation edits the message the button sits on, so the chat does not fill with new bubbles.
+// Falls back to a new message when the old one cannot be edited (e.g. it is a photo).
+async function showScreen(ctx, text, replyMarkup) {
+  if (ctx.callbackQuery?.message) {
+    try {
+      await ctx.editMessageText(text, { parse_mode: "HTML", reply_markup: replyMarkup });
+      return;
+    } catch {
+      // not editable here, send as a new message below
+    }
+  }
+  await ctx.reply(text, { parse_mode: "HTML", reply_markup: replyMarkup });
+}
+
 async function renderMovieCard(ctx, storage, { listKey, movies, index, lang }) {
   if (!movies.length) {
     const emptyMsg =
@@ -321,7 +335,7 @@ async function renderMovieShowtimes(ctx, storage, movie, venue, user) {
   );
 
   // One button per selling show, straight to its seat page. Compact label: time · MM-DD.
-  const bookable = movieShows.filter(isShowSelling).slice(0, 6);
+  const bookable = movieShows.filter(isShowSelling).slice(0, 4);
   if (config.seatUrlTemplate && bookable.length) {
     kb.row();
     bookable.forEach((s, idx) => {
@@ -335,10 +349,10 @@ async function renderMovieShowtimes(ctx, storage, movie, venue, user) {
 
   // Other branches live behind one button, so the showtime card stays short.
   if (venues.length > 1) {
-    kb.row().text(user.lang === "bn" ? "🏢 অন্য ব্রাঞ্চ" : "🏢 Other Branches", "blist");
+    kb.row().text(user.lang === "bn" ? "🏢 সব ব্রাঞ্চ" : "🏢 All Branches", "blist");
   }
 
-  await ctx.reply(text, { parse_mode: "HTML", reply_markup: kb });
+  await showScreen(ctx, text, kb);
 }
 
 async function getFilteredMovies(listKey) {
@@ -545,11 +559,12 @@ export function createBot(storage) {
         : `\n⭐ Current favorite branch: <b>${escapeHtml(user.preferredVenueName)}</b>`
       : "";
 
-    await ctx.reply(
+    await showScreen(
+      ctx,
       user.lang === "bn"
         ? `🏢 <b>${escapeHtml(config.publicBrandName)} ব্রাঞ্চসমূহ (${venues.length}টি):</b>\nলাইভ শোটাইম, সিট ও দাম দেখতে যেকোনো ব্রাঞ্চ বেছে নিন:${prefLine}`
         : `🏢 <b>${escapeHtml(config.publicBrandName)} Branches (${venues.length}):</b>\nSelect a branch to see live showtimes, seats & prices:${prefLine}`,
-      { parse_mode: "HTML", reply_markup: kb }
+      kb
     );
   });
   bot.command("branches", handleBranches);
@@ -938,7 +953,8 @@ export function createBot(storage) {
       config.publicSiteUrl
     );
 
-    await ctx.reply(lines.join("\n"), { parse_mode: "HTML", reply_markup: kb });
+    kb.row().text(user.lang === "bn" ? "⬅️ সব ব্রাঞ্চ" : "⬅️ All Branches", "blist");
+    await showScreen(ctx, lines.join("\n"), kb);
   }));
 
   // Callback: Set preferred branch
