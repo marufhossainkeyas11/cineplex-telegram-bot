@@ -13,6 +13,7 @@ import {
   capacityRefusal,
   formatDateLabel,
   registerDatePicker,
+  todayDhaka,
 } from "./dateAlerts.js";
 import {
   escapeHtml,
@@ -174,6 +175,45 @@ async function showScreen(ctx, text, replyMarkup) {
   await ctx.reply(text, { parse_mode: "HTML", reply_markup: replyMarkup });
 }
 
+// ---------- ticket browser helpers ----------
+
+// Adds a row break only when the current row already has buttons.
+const startRow = (kb) => {
+  const rows = kb.inline_keyboard;
+  if (rows.length && rows[rows.length - 1].length) kb.row();
+};
+
+// Lays out buttons perRow to a row, with no empty trailing row.
+function addGrid(kb, items, perRow = 2) {
+  items.forEach((it, i) => {
+    if (it.url) kb.url(it.text, it.url);
+    else kb.text(it.text, it.data);
+    if (i % perRow === perRow - 1 && i < items.length - 1) kb.row();
+  });
+}
+
+const ymdOf = (iso) => String(iso).replace(/-/g, "");
+const isoOfYmd = (ymd) => `${ymd.slice(0, 4)}-${ymd.slice(4, 6)}-${ymd.slice(6, 8)}`;
+
+// "HH:MM" from "16:50" or "4:50 PM". Empty string when unknown.
+function toHHMM(t = "") {
+  const m = String(t).trim().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)?/i);
+  if (!m) return "";
+  let h = Number(m[1]);
+  if (m[3]) {
+    if (h === 12) h = 0;
+    if (m[3].toUpperCase() === "PM") h += 12;
+  }
+  return `${String(h).padStart(2, "0")}:${m[2]}`;
+}
+
+// Hides shows that already started, judged in Dhaka time.
+function isUpcomingShow(s, today, nowHHMM) {
+  if (!s.date) return false;
+  if (s.date !== today) return s.date > today;
+  return toHHMM(s.time) >= nowHHMM;
+}
+
 async function renderMovieCard(ctx, storage, { listKey, movies, index, lang }) {
   if (!movies.length) {
     const emptyMsg =
@@ -196,7 +236,7 @@ async function renderMovieCard(ctx, storage, { listKey, movies, index, lang }) {
 
   const kb = new InlineKeyboard();
   kb.text(lang === "bn" ? "📖 বিস্তারিত" : "📖 Details", `mv:${mKey}`);
-  kb.text(lang === "bn" ? "🕒 শোটাইম ও সিট" : "🕒 Showtimes", `stm:${mKey}`);
+  kb.text(lang === "bn" ? "🎟️ টিকিট" : "🎟️ Tickets", `tk:${mKey}`);
 
   kb.row();
   kb.text(
@@ -872,6 +912,175 @@ export function createBot(storage) {
     await ctx.reply("❌ Broadcast বাতিল করা হয়েছে।");
   }));
 
+  // ---------- ticket browser: movie -> date -> branch -> shows ----------
+  const loadSellingShows = async (movieId) => {
+    const data = await getAllBranchesShows();
+    const today = todayDhaka();
+    const nowHHMM = new Date(Date.now() + 6 * 3600000).toISOString().slice(11, 16);
+    const shows = (data.shows || []).filter(
+      (s) => s.movieId === movieId && isShowSelling(s) && isUpcomingShow(s, today, nowHHMM)
+    );
+    return { shows, venues: data.venues || [] };
+  };
+
+  // Step 1: movie -> dates that still have shows
+  bot.callbackQuery(/^tk:([^:]+)$/, safeHandler(async (ctx) => {
+    await safeAnswerCallbackQuery(ctx);
+    const user = await storage.ensureUser(ctx.chat.id);
+    const lang = user.lang;
+    const movie = await resolveMovieByKey(ctx.match[1]);
+    if (!movie) return;
+
+    const mKey = movieKey(movie);
+    const title = escapeHtml(getLocalizedText(movie.title, lang));
+    const { shows } = await loadSellingShows(movie.id);
+
+    if (!shows.length) {
+      const when = movie.localReleaseDate ? escapeHtml(movie.localReleaseDate) : "";
+      const text =
+        lang === "bn"
+          ? `🎬 <b>${title}</b>\n\nএখনো টিকিট ছাড়েনি${when ? ` (রিলিজ: ${when})` : ""}।\nছাড়লে জানাতে অ্যালার্ট সেট করুন।`
+          : `🎬 <b>${title}</b>\n\nTickets are not on sale yet${when ? ` (release: ${when})` : ""}.\nSet an alert to be told when they drop.`;
+      return showScreen(
+        ctx,
+        text,
+        new InlineKeyboard().text(lang === "bn" ? "🔔 টিকিট অ্যালার্ট" : "🔔 Ticket Alert", `am:${mKey}`)
+      );
+    }
+
+    const countByDate = new Map();
+    for (const s of shows) countByDate.set(s.date, (countByDate.get(s.date) || 0) + 1);
+    const dates = [...countByDate.keys()].sort();
+
+    const kb = new InlineKeyboard();
+    addGrid(
+      kb,
+      dates.map((d) => ({
+        text: `${formatDateLabel(d, lang)} · ${countByDate.get(d)} ${lang === "bn" ? "শো" : "shows"}`,
+        data: `tkd:${mKey}:${ymdOf(d)}`,
+      })),
+      2
+    );
+    startRow(kb);
+    kb.text(lang === "bn" ? "🔔 টিকিট অ্যালার্ট" : "🔔 Ticket Alert", `am:${mKey}`);
+
+    const text =
+      `🎬 <b>${title}</b>\n\n` +
+      (lang === "bn" ? "📅 কোন দিনের টিকিট দেখবেন?" : "📅 Pick a date:");
+    await showScreen(ctx, text, kb);
+  }));
+
+  // Step 2: date -> branches that have shows that day
+  bot.callbackQuery(/^tkd:([^:]+):(\d{8})$/, safeHandler(async (ctx) => {
+    await safeAnswerCallbackQuery(ctx);
+    const [, mKey, ymd] = ctx.match;
+    const user = await storage.ensureUser(ctx.chat.id);
+    const lang = user.lang;
+    const movie = await resolveMovieByKey(mKey);
+    if (!movie) return;
+
+    const date = isoOfYmd(ymd);
+    const title = escapeHtml(getLocalizedText(movie.title, lang));
+    const { shows, venues } = await loadSellingShows(movie.id);
+    const dayShows = shows.filter((s) => s.date === date);
+
+    if (!dayShows.length) {
+      return showScreen(
+        ctx,
+        lang === "bn" ? "এই দিনের টিকিট আর নেই।" : "No tickets left for this date.",
+        new InlineKeyboard().text(lang === "bn" ? "⬅️ তারিখ" : "⬅️ Dates", `tk:${mKey}`)
+      );
+    }
+
+    const byVenue = new Map();
+    for (const s of dayShows) {
+      if (!byVenue.has(s.venueId)) byVenue.set(s.venueId, []);
+      byVenue.get(s.venueId).push(s);
+    }
+    const venueById = new Map(venues.map((v) => [v.id, v]));
+
+    const lines = [
+      `🎬 <b>${title}</b>`,
+      `📅 <b>${escapeHtml(formatDateLabel(date, lang))}</b> — ${lang === "bn" ? "ব্রাঞ্চ বেছে নিন:" : "pick a branch:"}`,
+      "",
+    ];
+    const items = [];
+    for (const [venueId, vs] of byVenue) {
+      const venue = venueById.get(venueId);
+      const name = venue ? getVenueName(venue, lang) : "Branch";
+      const sorted = [...vs].sort((a, b) => toHHMM(a.time).localeCompare(toHHMM(b.time)));
+      lines.push(
+        `🏢 <b>${escapeHtml(name)}</b> — ${vs.length} ${lang === "bn" ? "শো" : "shows"} · ` +
+          `${escapeHtml(formatTime12h(sorted[0].time))} – ${escapeHtml(formatTime12h(sorted[sorted.length - 1].time))}`
+      );
+      items.push({ text: `🏢 ${name.slice(0, 22)}`, data: `tkb:${mKey}:${ymd}:${String(venueId).slice(-8)}` });
+    }
+
+    const kb = new InlineKeyboard();
+    addGrid(kb, items, 2);
+    startRow(kb);
+    kb.text(lang === "bn" ? "🔔 এই দিনের অ্যালার্ট" : "🔔 Alert for this day", `ad:${mKey}:${ymd}:all`);
+    startRow(kb);
+    kb.text(lang === "bn" ? "⬅️ তারিখ" : "⬅️ Dates", `tk:${mKey}`);
+
+    await showScreen(ctx, lines.join("\n"), kb);
+  }));
+
+  // Step 3: branch + date -> show list with one seat button per show
+  bot.callbackQuery(/^tkb:([^:]+):(\d{8}):([^:]+)$/, safeHandler(async (ctx) => {
+    await safeAnswerCallbackQuery(ctx);
+    const [, mKey, ymd, vKey] = ctx.match;
+    const user = await storage.ensureUser(ctx.chat.id);
+    const lang = user.lang;
+    const [movie, venue] = await Promise.all([resolveMovieByKey(mKey), resolveVenueByKey(vKey)]);
+    if (!movie || !venue) return;
+
+    const date = isoOfYmd(ymd);
+    const { shows } = await loadSellingShows(movie.id);
+    const list = shows
+      .filter((s) => s.date === date && s.venueId === venue.id)
+      .sort((a, b) => toHHMM(a.time).localeCompare(toHHMM(b.time)));
+
+    const lines = [
+      `🎬 <b>${escapeHtml(getLocalizedText(movie.title, lang))}</b>`,
+      `🏢 <b>${escapeHtml(getVenueName(venue, lang))}</b>`,
+      `📅 ${escapeHtml(formatDateLabel(date, lang))}`,
+      "",
+    ];
+    if (!list.length) {
+      lines.push(lang === "bn" ? "এই ব্রাঞ্চে এই দিনে আর শো নেই।" : "No shows left here for this day.");
+    }
+    for (const s of list) {
+      const price = formatShowPriceRange(s);
+      const seat = formatSeatBadge(s.availableSeats, s.totalSeats, lang);
+      lines.push(
+        `🕒 <b>${escapeHtml(formatTime12h(s.time))}</b>` +
+          (price ? ` • ${escapeHtml(price)}` : "") +
+          (seat ? ` • ${seat}` : "")
+      );
+    }
+
+    const kb = new InlineKeyboard();
+    if (config.seatUrlTemplate && list.length) {
+      addGrid(
+        kb,
+        list.slice(0, 8).map((s) => ({
+          text: `🎟️ ${formatTime12h(s.time)}`,
+          url: config.seatUrlTemplate.replace("{id}", s.id),
+        })),
+        2
+      );
+      startRow(kb);
+    }
+    kb.text(lang === "bn" ? "🔔 এই দিন ও ব্রাঞ্চে অ্যালার্ট" : "🔔 Alert for this day & branch", `ad:${mKey}:${ymd}:${vKey}`);
+    startRow(kb);
+    kb.url(lang === "bn" ? "🎟️ টিকিট কাটুন" : "🎟️ Book Tickets", config.publicSiteUrl);
+    startRow(kb);
+    kb.text(lang === "bn" ? "⬅️ তারিখ" : "⬅️ Dates", `tkd:${mKey}:${ymd}`);
+
+    await showScreen(ctx, lines.join("\n"), kb);
+  }));
+
   // Callback: Browse a branch's live shows & set preferred branch
   bot.callbackQuery(/^br:(.+)$/, safeHandler(async (ctx) => {
     await safeAnswerCallbackQuery(ctx);
@@ -1044,8 +1253,8 @@ export function createBot(storage) {
 
     const kb = new InlineKeyboard();
     kb.text(
-      user.lang === "bn" ? "🕒 শোটাইম ও সিট" : "🕒 Showtimes & Seats",
-      `stm:${mKey}`
+      user.lang === "bn" ? "🎟️ টিকিট" : "🎟️ Tickets",
+      `tk:${mKey}`
     );
     kb.text(
       alert
