@@ -320,6 +320,19 @@ async function renderMovieShowtimes(ctx, storage, movie, venue, user) {
     config.publicSiteUrl
   );
 
+  // One tap per selling show: opens that exact show's seat page on the site.
+  const bookable = movieShows.filter(isShowSelling).slice(0, 8);
+  if (bookable.length) {
+    kb.row();
+    bookable.forEach((s, idx) => {
+      kb.url(
+        `🎟️ ${formatTime12h(s.time)} · ${s.date}`,
+        `${config.publicSiteUrl}/shows/${s.id}/seats`
+      );
+      if (idx % 2 === 1) kb.row();
+    });
+  }
+
   const others = venues.filter((v) => v.id !== venue.id);
   if (others.length > 0) {
     kb.row();
