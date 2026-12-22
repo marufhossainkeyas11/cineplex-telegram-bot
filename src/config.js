@@ -25,7 +25,9 @@ export const config = {
   ),
 
   // Per-show seat page, e.g. https://starcineplex.com/shows/{id}/seats. Empty = no per-show buttons.
-  seatUrlTemplate: stripTrailingSlash(process.env.SEAT_URL_TEMPLATE || ""),
+  seatUrlTemplate: stripTrailingSlash(
+    process.env.SEAT_URL_TEMPLATE || "https://starcineplex.com/shows/{id}/seats"
+  ),
 
   // Internal upstream data sources (strictly hidden from end users)
   apiBaseUrl: stripTrailingSlash(
