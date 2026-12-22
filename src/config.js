@@ -21,7 +21,7 @@ export const config = {
   // Public-facing brand & site shown to Telegram users
   publicBrandName: process.env.PUBLIC_BRAND_NAME || "STAR Cineplex",
   publicSiteUrl: stripTrailingSlash(
-    process.env.PUBLIC_SITE_URL || "https://cineplexbd.com"
+    process.env.PUBLIC_SITE_URL || "https://starcineplex.com"
   ),
 
   // Internal upstream data sources (strictly hidden from end users)
