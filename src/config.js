@@ -24,6 +24,9 @@ export const config = {
     process.env.PUBLIC_SITE_URL || "https://starcineplex.com"
   ),
 
+  // Per-show seat page, e.g. https://starcineplex.com/shows/{id}/seats. Empty = no per-show buttons.
+  seatUrlTemplate: stripTrailingSlash(process.env.SEAT_URL_TEMPLATE || ""),
+
   // Internal upstream data sources (strictly hidden from end users)
   apiBaseUrl: stripTrailingSlash(
     process.env.API_BASE_URL || "https://api.kichole.com/catalog/api"
