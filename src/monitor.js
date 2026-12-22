@@ -20,17 +20,18 @@ function shortMovieKey(movie) {
 }
 
 export async function sendAlertSafe(bot, storage, chatId, movie, text, uiLang, { showShowtimesBtn = true } = {}) {
+  // Book button first and full-width: the alert is time-sensitive, so the site is one tap away.
   const kb = new InlineKeyboard();
+  kb.url(
+    uiLang === "bn" ? "🎟️ এখনই টিকিট কাটুন" : "🎟️ Book Tickets Now",
+    config.publicSiteUrl
+  ).row();
   if (showShowtimesBtn && movie?.id) {
     kb.text(
       uiLang === "bn" ? "🕒 শোটাইম ও সিট" : "🕒 Showtimes & Seats",
       `stm:${shortMovieKey(movie)}`
     );
   }
-  kb.url(
-    uiLang === "bn" ? "🎟️ টিকিট কাটুন" : "🎟️ Book Tickets",
-    config.publicSiteUrl
-  );
 
   try {
     if (movie?.posterUrl) {
