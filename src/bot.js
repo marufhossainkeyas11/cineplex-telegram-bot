@@ -320,26 +320,22 @@ async function renderMovieShowtimes(ctx, storage, movie, venue, user) {
     config.publicSiteUrl
   );
 
-  // Per-show seat buttons. Only active when SEAT_URL_TEMPLATE is set, because the seat URL pattern must be confirmed first.
-  const bookable = movieShows.filter(isShowSelling).slice(0, 8);
+  // One button per selling show, straight to its seat page. Compact label: time · MM-DD.
+  const bookable = movieShows.filter(isShowSelling).slice(0, 6);
   if (config.seatUrlTemplate && bookable.length) {
     kb.row();
     bookable.forEach((s, idx) => {
       kb.url(
-        `🎟️ ${formatTime12h(s.time)} · ${s.date}`,
+        `🎟️ ${formatTime12h(s.time)} · ${String(s.date).slice(5)}`,
         config.seatUrlTemplate.replace("{id}", s.id)
       );
       if (idx % 2 === 1) kb.row();
     });
   }
 
-  const others = venues.filter((v) => v.id !== venue.id);
-  if (others.length > 0) {
-    kb.row();
-    others.forEach((v, idx) => {
-      kb.text(`🏢 ${getVenueName(v, user.lang)}`, `st:${mKey}:${venueKey(v)}`);
-      if (idx % 2 === 1) kb.row();
-    });
+  // Other branches live behind one button, so the showtime card stays short.
+  if (venues.length > 1) {
+    kb.row().text(user.lang === "bn" ? "🏢 অন্য ব্রাঞ্চ" : "🏢 Other Branches", "blist");
   }
 
   await ctx.reply(text, { parse_mode: "HTML", reply_markup: kb });
@@ -559,6 +555,10 @@ export function createBot(storage) {
   bot.command("branches", handleBranches);
   bot.command("branch", handleBranches);
   bot.hears(["🏢 ব্রাঞ্চ ও শোটাইম", "🏢 Branches & Shows"], handleBranches);
+  bot.callbackQuery("blist", safeHandler(async (ctx) => {
+    await safeAnswerCallbackQuery(ctx);
+    await handleBranches(ctx);
+  }));
 
   // /genres
   const handleGenres = safeHandler(async (ctx) => {
