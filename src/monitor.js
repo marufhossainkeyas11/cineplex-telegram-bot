@@ -9,6 +9,7 @@ import {
   formatTicketDropAlertWithShows,
   getDaysUntilRelease,
   isShowSelling,
+  formatTime12h,
 } from "./core.js";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -19,13 +20,24 @@ function shortMovieKey(movie) {
   return String(movie?.id || movie?.slug || "").slice(0, 12);
 }
 
-export async function sendAlertSafe(bot, storage, chatId, movie, text, uiLang, { showShowtimesBtn = true } = {}) {
-  // Book button first and full-width: the alert is time-sensitive, so the site is one tap away.
+export async function sendAlertSafe(bot, storage, chatId, movie, text, uiLang, { showShowtimesBtn = true, seatShows = [] } = {}) {
+  // Book button full-width first, then one button per fresh show that opens its seat page.
   const kb = new InlineKeyboard();
   kb.url(
     uiLang === "bn" ? "🎟️ এখনই টিকিট কাটুন" : "🎟️ Book Tickets Now",
     config.publicSiteUrl
   ).row();
+  const seats = seatShows.filter((s) => s?.id && s?.date && s?.time).slice(0, 4);
+  if (config.seatUrlTemplate && seats.length) {
+    seats.forEach((s, idx) => {
+      kb.url(
+        `🎟️ ${formatTime12h(s.time)} · ${String(s.date).slice(5)}`,
+        config.seatUrlTemplate.replace("{id}", s.id)
+      );
+      if (idx % 2 === 1) kb.row();
+    });
+    kb.row();
+  }
   if (showShowtimesBtn && movie?.id) {
     kb.text(
       uiLang === "bn" ? "🕒 শোটাইম ও সিট" : "🕒 Showtimes & Seats",
@@ -133,7 +145,7 @@ export async function runCatalogCheck(bot, storage) {
         movie,
         text,
         alert.lang,
-        { showShowtimesBtn: true }
+        { showShowtimesBtn: true, seatShows: dispatch.freshShows }
       );
 
 
@@ -277,7 +289,10 @@ export async function notifyFromWorker(bot, storage, { alertId, chatId, showIds 
     config.publicBrandName
   );
 
-  const sent = await sendAlertSafe(bot, storage, chatId, movie, text, alert.lang, { showShowtimesBtn: true });
+  const sent = await sendAlertSafe(bot, storage, chatId, movie, text, alert.lang, {
+    showShowtimesBtn: true,
+    seatShows: dispatch.freshShows,
+  });
   if (!sent) return { ok: false, removed: false, reason: "send failed" };
 
   if (dispatch.shouldRemoveAfterSend) {
