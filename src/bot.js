@@ -68,6 +68,27 @@ function safeHandler(fn) {
   };
 }
 
+// Telegram caps one message at 4096 chars. Long lists go out as several messages.
+async function replyInChunks(ctx, header, lines, limit = 3500) {
+  const chunks = [];
+  let body = [];
+  let len = 0;
+  for (const line of lines) {
+    if (body.length && len + line.length + 1 > limit) {
+      chunks.push(body);
+      body = [];
+      len = 0;
+    }
+    body.push(line);
+    len += line.length + 1;
+  }
+  if (body.length) chunks.push(body);
+  for (const [i, group] of chunks.entries()) {
+    const head = i === 0 ? header : `${header} (${i + 1})`;
+    await ctx.reply(`${head}\n\n${group.join("\n")}`, { parse_mode: "HTML" });
+  }
+}
+
 async function resolveMovieByKey(key) {
   const movies = await getActiveMovies();
   return (
@@ -75,7 +96,8 @@ async function resolveMovieByKey(key) {
       (m) =>
         m.id === key ||
         (m.id && m.id.startsWith(key)) ||
-        m.slug === key
+        m.slug === key ||
+        (key.length >= 6 && m.slug?.startsWith(key))
     ) || null
   );
 }
@@ -348,13 +370,13 @@ async function sendBroadcastOne(bot, chatId, text) {
       await bot.api.sendMessage(chatId, text, { parse_mode: "HTML" });
       return "sent";
     } catch (err) {
-      if (err?.error_code === 403) return "blocked";
-      if (err?.error_code === 429 && attempt < 3) {
-        await new Promise((r) => setTimeout(r, (err.parameters?.retry_after || 1) * 1000));
-        continue;
-      }
+      const code = err?.error_code;
+      if (code === 403) return "blocked";
+      // 4xx other than 429 is about this message or chat; retrying cannot fix it.
+      if (code >= 400 && code < 500 && code !== 429) return "failed";
       if (attempt < 3) {
-        await new Promise((r) => setTimeout(r, 500 * attempt));
+        const wait = code === 429 ? (err.parameters?.retry_after || 1) * 1000 : 500 * attempt;
+        await new Promise((r) => setTimeout(r, wait));
         continue;
       }
       return "failed";
@@ -705,16 +727,18 @@ export function createBot(storage) {
     };
 
     if (withAlerts.length) {
-      await ctx.reply(
-        `🔔 <b>অ্যালার্ট আছে (${withAlerts.length} জন):</b>\n\n${withAlerts.slice(0, 50).map(fmt).join("\n")}`,
-        { parse_mode: "HTML" }
+      await replyInChunks(
+        ctx,
+        `🔔 <b>অ্যালার্ট আছে (${withAlerts.length} জন):</b>`,
+        withAlerts.map(fmt)
       );
     }
 
     if (withoutAlerts.length) {
-      await ctx.reply(
-        `😴 <b>অ্যালার্ট নেই (${withoutAlerts.length} জন):</b>\n\n${withoutAlerts.slice(0, 50).map(fmt).join("\n")}`,
-        { parse_mode: "HTML" }
+      await replyInChunks(
+        ctx,
+        `😴 <b>অ্যালার্ট নেই (${withoutAlerts.length} জন):</b>`,
+        withoutAlerts.map(fmt)
       );
     }
   }));
@@ -750,16 +774,24 @@ export function createBot(storage) {
       .text("✅ পাঠান", `bc_ok:${id}`)
       .text("❌ বাতিল", `bc_no:${id}`);
 
-    await ctx.reply(
+    const preview =
       `📣 <b>Broadcast preview</b>\n\n` +
-        `<b>🇧🇩 বাংলা প্রিভিউ:</b>\n${bnText}\n\n` +
-        `<b>🇬🇧 English preview:</b>\n${enText}\n\n` +
-        `👥 মোট প্রাপক: <b>${users.length}</b> জন\n` +
-        `   • বাংলা: <b>${bnCount}</b> জন\n` +
-        `   • English: <b>${enCount}</b> জন\n\n` +
-        `নিশ্চিত করে পাঠাতে চাও?`,
-      { parse_mode: "HTML", reply_markup: kb }
-    );
+      `<b>🇧🇩 বাংলা প্রিভিউ:</b>\n${bnText}\n\n` +
+      `<b>🇬🇧 English preview:</b>\n${enText}\n\n` +
+      `👥 মোট প্রাপক: <b>${users.length}</b> জন\n` +
+      `   • বাংলা: <b>${bnCount}</b> জন\n` +
+      `   • English: <b>${enCount}</b> জন\n\n` +
+      `নিশ্চিত করে পাঠাতে চাও?`;
+
+    // Telegram rejects broken HTML here, so a bad message never reaches the send loop.
+    try {
+      await ctx.reply(preview, { parse_mode: "HTML", reply_markup: kb });
+    } catch (err) {
+      await storage.deletePendingBroadcast(id);
+      await ctx.reply(
+        `⚠️ মেসেজের HTML ঠিক নেই (বন্ধ না হওয়া tag, বা আলাদা < > & চিহ্ন)। ঠিক করে আবার /broadcast দাও।\n\nTelegram: ${err?.description || err?.message || "unknown"}`
+      );
+    }
   }));
 
   // Confirm: returns immediately. The send loop runs in the background, so Telegram's
@@ -1178,6 +1210,8 @@ export function createBot(storage) {
   bot.on("inline_query", async (ctx) => {
     try {
       const q = ctx.inlineQuery.query.trim();
+      const inlineUser = await storage.getUser(ctx.from.id).catch(() => null);
+      const lang = inlineUser?.lang === "en" ? "en" : "bn";
       const movies = await getActiveMovies().catch(() => []);
       const matched = q ? searchMovies(movies, q) : movies.slice(0, 10);
       const meta = await getCatalogMeta().catch(() => ({
@@ -1189,14 +1223,14 @@ export function createBot(storage) {
       const results = matched.slice(0, 10).map((m) => ({
         type: "article",
         id: m.slug,
-        title: getLocalizedText(m.title, "en"),
-        description: `${m.isNowShowing ? "Now Showing" : "Upcoming"} • ${m.localReleaseDate || ""}`,
+        title: getLocalizedText(m.title, lang),
+        description: `${m.isNowShowing ? (lang === "bn" ? "এখন চলছে" : "Now Showing") : (lang === "bn" ? "আসছে শীঘ্রই" : "Upcoming")} • ${m.localReleaseDate || ""}`,
         thumbnail_url: m.posterUrl || undefined,
         input_message_content: {
           message_text: formatMovieSummaryCard(
             m,
             meta,
-            "bn",
+            lang,
             config.publicBrandName
           ),
           parse_mode: "HTML",
