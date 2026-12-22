@@ -40,8 +40,8 @@ export async function sendAlertSafe(bot, storage, chatId, movie, text, uiLang, {
   }
   if (showShowtimesBtn && movie?.id) {
     kb.text(
-      uiLang === "bn" ? "🕒 শোটাইম ও সিট" : "🕒 Showtimes & Seats",
-      `stm:${shortMovieKey(movie)}`
+      uiLang === "bn" ? "🎟️ সব টিকিট" : "🎟️ All Tickets",
+      `tk:${shortMovieKey(movie)}`
     );
   }
 
