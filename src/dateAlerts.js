@@ -73,6 +73,10 @@ export async function capacityRefusal(storage, chatId, { slug, targetDate, targe
 
 export function registerDatePicker(bot, storage, deps) {
   const { resolveMovieByKey, resolveVenueByKey, getAllBranchesShows } = deps;
+  // Edits the message the button sits on (passed from bot.js), so alert steps do not pile up.
+  const show =
+    deps.showScreen ||
+    ((c, text, markup) => c.reply(text, { parse_mode: "HTML", reply_markup: markup }));
 
   const pastDate = (ctx, lang) =>
     ctx.reply(
@@ -96,9 +100,10 @@ export function registerDatePicker(bot, storage, deps) {
       if (i % 2 === 1) kb.row();
     });
 
-    await ctx.reply(
+    await show(
+      ctx,
       lang === "bn" ? "📅 কোন তারিখের টিকিট ছাড়লে জানাবো?" : "📅 Pick a date for your alert:",
-      { reply_markup: kb }
+      kb
     );
   });
 
@@ -130,9 +135,7 @@ export function registerDatePicker(bot, storage, deps) {
       if (i % 2 === 1) kb.row();
     });
 
-    await ctx.reply(lang === "bn" ? "🏢 কোন ব্রাঞ্চের জন্য?" : "🏢 Which branch?", {
-      reply_markup: kb,
-    });
+    await show(ctx, lang === "bn" ? "🏢 কোন ব্রাঞ্চের জন্য?" : "🏢 Which branch?", kb);
   });
 
   // Step 3: branch -> save as a normal alert with targetDate set
@@ -173,11 +176,12 @@ export function registerDatePicker(bot, storage, deps) {
       alertMode: "ticket_drop",
     });
 
-    await ctx.reply(
+    await show(
+      ctx,
       lang === "bn"
         ? `✅ <b>${escapeHtml(title)}</b> — ${escapeHtml(formatDateLabel(date, lang))}, ${escapeHtml(scopeLabel)}-এর অ্যালার্ট সেট হয়েছে।\nএই তারিখের টিকিট ছাড়লে জানানো হবে।`
         : `✅ <b>${escapeHtml(title)}</b> — ${escapeHtml(formatDateLabel(date, lang))}, ${escapeHtml(scopeLabel)} alert set.\nYou'll be notified once tickets for that date go live.`,
-      { parse_mode: "HTML" }
+      new InlineKeyboard().text(lang === "bn" ? "🔔 আমার অ্যালার্ট" : "🔔 My Alerts", "myal")
     );
   });
 }
